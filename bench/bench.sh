@@ -83,6 +83,14 @@ printf 'direnv    %s\nzirenv    %s\nhyperfine %s\nhost      %s %s\n\n' \
   "$("$theirs" --version)" "$("$ours" version)" "$("$hyperfine" --version)" \
   "$(uname -s)" "$(uname -m)"
 
+# A neutral control: what one process costs on this host, with no runtime and
+# no work behind it. When this is high, process count, not code, is what the
+# other rows are measuring.
+"$hyperfine" -N -w "$warmup" -r "$runs" \
+  --export-json "$results/control.json" \
+  --export-markdown "$results/control.md" \
+  -n "control / true" "$(type -P true)"
+
 run_case version "$work/plain" "" "" version
 run_case plain "$work/plain" "DIRENV_CONFIG=$work/config-direnv" "DIRENV_CONFIG=$work/config-zirenv" "export zsh"
 run_case path_add "$work/path" "DIRENV_CONFIG=$work/config-direnv" "DIRENV_CONFIG=$work/config-zirenv" "export zsh"

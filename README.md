@@ -16,29 +16,42 @@ Drop-in for the commands a zsh or bash user actually invokes: `hook`, `export`,
 
 ## Numbers
 
-Measured on this machine (aarch64 Linux, bwrap-free EC2 instance), against
-direnv 2.38.2, on the same `.envrc`:
+Against direnv 2.38.2, on the same `.envrc`. The two platforms differ mostly
+in what one process costs, so both are listed.
+
+Linux, aarch64 (an EC2 instance, where a bare process costs about 0.6 ms):
 
 | operation | direnv | zirenv | |
 | --- | --- | --- | --- |
-| process floor, nothing to do | 1.5 ms | 0.4 ms | 3.8x |
+| one process, `version` | 1.5 ms | 0.4 ms | 3.8x |
 | activation, one-line `.envrc` | 15.7 ms | 2.6 ms | 5.9x |
 | activation, `PATH_add` | 17.3 ms | 8.1 ms | 2.1x |
 | activation, real `use flake` repo | 56.0 ms | 28.2 ms | 2.0x |
 | `export` when it does run, nothing changed | 1.7 ms | 0.4 ms | 3.8x |
 | prompt, nothing changed | 1.69 ms | 0.0134 ms | 126x |
-| peak RSS, one activation | 9.5 MiB | 4.8 MiB | |
-| processes per activation | 6 | 2 | |
+| peak RSS, one process | 9.5 MiB | 4.8 MiB | |
 
-Hyperfine measured every row except the prompt, which is a shell function, not
-a process. `bench/prompt.zsh` times that in the shell and picks its iteration
-count from a probe, so it spends about 200 ms per tool on any machine instead
-of running for a minute on a laptop.
+macOS, arm64 (`just bench` on a laptop, where a process costs about 10 ms):
 
-The fixture cases run with your environment and a temporary `direnv.toml`
-shared by both tools; the flake case uses your real config, because that is
-where nix-direnv's `lib/*.sh` lives. hyperfine writes the JSON and Markdown it
-produced to `bench/results/`. The whole run is under ten seconds.
+| operation | direnv | zirenv | |
+| --- | --- | --- | --- |
+| one process, `version` | 10.6 ms | 9.9 ms | 1.1x |
+| activation, one-line `.envrc` | 85.0 ms | 20.6 ms | 4.1x |
+| activation, `PATH_add` | 87.9 ms | 75.8 ms | 1.2x |
+| `export` when it does run, nothing changed | 10.9 ms | 9.7 ms | 1.1x |
+| prompt, nothing changed | 12.07 ms | 0.0172 ms | 702x |
+| peak RSS, one process | 9.7 MiB | 1.7 MiB | |
+
+On macOS a bare process costs about 10 ms, and both tools pay it, so every row
+measured as "one invocation" collapses toward that number. What survives is
+process count: an activation goes from six processes to two, which is the 4x on
+a plain rc. `PATH_add` is the weak row on both platforms, because both tools
+parse the same 44 KB of stdlib and that parse is not the part zirenv improved.
+
+The prompt is where the design pays for itself. direnv's hook forks on every
+Enter, so a prompt costs a whole process; zirenv's answers with `[[ -nt ]]`.
+That gap grows with the cost of a process, which is why it is 126x here and
+702x on a Mac.
 
 On the flake repo (96 variables after activation) the resulting environment is
 byte-identical to direnv's, checked by diffing the two exports.
