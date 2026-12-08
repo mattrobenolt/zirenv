@@ -5,6 +5,7 @@
 //! when the answer is yes or the directory moved.
 
 const std = @import("std");
+const stdx = @import("stdx");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const print = std.debug.print;
 const Allocator = std.mem.Allocator;
@@ -12,9 +13,12 @@ const Io = std.Io;
 const Writer = Io.Writer;
 const testing = std.testing;
 const process = std.process;
+const Base64 = stdx.base64.standard;
 const build_options = @import("build_options");
 const version = build_options.version;
 const compat_version = build_options.compat_version;
+
+const cli = @import("cli");
 
 const activate = @import("activate.zig");
 const Config = @import("Config.zig");
@@ -26,7 +30,6 @@ const scan = @import("scan.zig");
 const shell = @import("shell.zig");
 const stdlib = @import("stdlib.zig").text;
 const watch = @import("watch.zig");
-const cli = @import("cli");
 
 pub fn main(init: process.Init) !void {
     const gpa = init.arena.allocator();
@@ -279,7 +282,7 @@ fn loadRc(
     path: []const u8,
     previous: process.Environ.Map,
 ) !process.Environ.Map {
-    const rc = try Rc.fromPath(gpa, io, config, path);
+    const rc: Rc = try .fromPath(gpa, io, config, path);
 
     switch (rc.status(io)) {
         .allowed => {},
@@ -780,8 +783,8 @@ fn cmdFetchurl(
 
     var digest: [Sha256.digest_length]u8 = undefined;
     Sha256.hash(body.written(), &digest, .{});
-    const encoded = try gpa.alloc(u8, std.base64.standard.Encoder.calcSize(digest.len));
-    const payload = std.base64.standard.Encoder.encode(encoded, &digest);
+    const encoded = try gpa.alloc(u8, Base64.encodedLen(digest.len));
+    const payload = Base64.encode(encoded, &digest);
     const hash_text = try gpa.print("sha256-{s}", .{payload});
 
     if (expected) |want| {
@@ -821,7 +824,7 @@ fn casName(gpa: Allocator, sri: []const u8) ![]const u8 {
     var text: [44]u8 = undefined;
     for (payload, 0..) |byte, index| text[index] = if (byte == '_') '/' else byte;
     var digest: [32]u8 = undefined;
-    _ = std.base64.standard.Decoder.decode(&digest, &text) catch return error.InvalidArguments;
+    _ = Base64.decode(&digest, &text) catch return error.InvalidArguments;
     const hex = std.fmt.bytesToHex(digest, .lower);
     return gpa.dupe(u8, &hex);
 }
@@ -844,7 +847,7 @@ fn cmdEdit(
     config: *const Config,
     cursor: *cli.Args,
 ) !void {
-    const rc: Rc = if (try firstPositional(cursor)) |path|
+    const rc = if (try firstPositional(cursor)) |path|
         try Rc.fromPath(gpa, io, config, path)
     else
         (try Rc.find(gpa, io, config)) orelse return error.NoRcFound;
@@ -1186,7 +1189,7 @@ fn writeRcJson(
     path: []const u8,
     out: *Writer,
 ) !void {
-    const rc = try Rc.fromPath(gpa, io, config, path);
+    const rc: Rc = try .fromPath(gpa, io, config, path);
     const allowed: u8 = switch (rc.status(io)) {
         .allowed => 0,
         .not_allowed => 1,
