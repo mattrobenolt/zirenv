@@ -79,9 +79,17 @@ pub fn allowedRequiredDir(self: *const Config, gpa: Allocator) Allocator.Error![
     return Io.Dir.path.join(gpa, &.{ self.data_dir, "allowed-required" });
 }
 
-/// The value the rc context prints through `log_status`. direnv treats `-` as
-/// "silent", which is how `log_filter = "^$"` users configure it.
+/// The value the rc context prints through `log_status`. An empty format means
+/// `log_status` returns before it builds its argument, which is the point: the
+/// `log_status "loading $(...)"` in `source_env` forks two subshells to make a
+/// message that a filter was going to throw away.
+///
+/// `^$` is the spelling everyone uses to silence direnv, so it is the one
+/// filter that can be decided here without a regex engine.
 pub fn effectiveLogFormat(self: *const Config) []const u8 {
+    if (self.log_filter) |filter| {
+        if (std.mem.eql(u8, filter, "^$")) return "";
+    }
     return self.log_format;
 }
 
