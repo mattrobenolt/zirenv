@@ -21,20 +21,24 @@ direnv 2.38.2, on the same `.envrc`:
 
 | operation | direnv | zirenv | |
 | --- | --- | --- | --- |
-| process floor, nothing to do | 1.5 ms | 0.4 ms | 3.5x |
-| activation, one-line `.envrc` | 16.0 ms | 2.6 ms | 6.0x |
-| activation, `PATH_add` | 17.6 ms | 8.0 ms | 2.2x |
-| activation, real `use flake` repo | 55.1 ms | 28.1 ms | 2.0x |
-| `export` when it does run, nothing changed | 1.7 ms | 0.5 ms | 3.8x |
-| prompt, nothing changed | 1.68 ms | 0.0136 ms | 124x |
+| process floor, nothing to do | 1.5 ms | 0.4 ms | 3.8x |
+| activation, one-line `.envrc` | 15.7 ms | 2.6 ms | 5.9x |
+| activation, `PATH_add` | 17.3 ms | 8.1 ms | 2.1x |
+| activation, real `use flake` repo | 56.0 ms | 28.2 ms | 2.0x |
+| `export` when it does run, nothing changed | 1.7 ms | 0.4 ms | 3.8x |
+| prompt, nothing changed | 1.69 ms | 0.0134 ms | 126x |
 | peak RSS, one activation | 9.5 MiB | 4.8 MiB | |
 | processes per activation | 6 | 2 | |
 
 Hyperfine measured every row except the prompt, which is a shell function, not
-a process. The fixture cases run with your environment and a temporary
-`direnv.toml` shared by both tools; the flake case uses your real config,
-because that is where nix-direnv's `lib/*.sh` lives. hyperfine writes the JSON
-and Markdown it produced to `bench/results/`.
+a process. `bench/prompt.zsh` times that in the shell and picks its iteration
+count from a probe, so it spends about 200 ms per tool on any machine instead
+of running for a minute on a laptop.
+
+The fixture cases run with your environment and a temporary `direnv.toml`
+shared by both tools; the flake case uses your real config, because that is
+where nix-direnv's `lib/*.sh` lives. hyperfine writes the JSON and Markdown it
+produced to `bench/results/`. The whole run is under ten seconds.
 
 On the flake repo (96 variables after activation) the resulting environment is
 byte-identical to direnv's, checked by diffing the two exports.
