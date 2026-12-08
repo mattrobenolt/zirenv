@@ -8,6 +8,7 @@
 //! rc, so reverting puts the old value back.
 
 const std = @import("std");
+const stdx = @import("stdx");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Env = std.process.Environ.Map;
@@ -88,8 +89,9 @@ pub fn serialize(self: *const EnvDiff, gpa: Allocator) Allocator.Error![]u8 {
     writeEnv(writer, &self.next, .names_only) catch return error.OutOfMemory;
 
     const blob = allocating.written();
-    const encoded = try gpa.alloc(u8, std.base64.url_safe_no_pad.Encoder.calcSize(blob.len));
-    _ = std.base64.url_safe_no_pad.Encoder.encode(encoded, blob);
+    const codec = stdx.base64.url_safe_no_pad;
+    const encoded = try gpa.alloc(u8, codec.encodedLen(blob.len));
+    _ = codec.encode(encoded, blob);
     return encoded;
 }
 
@@ -98,11 +100,11 @@ pub const DecodeError = error{ InvalidEncoding, UnsupportedVersion } || Allocato
 const ReadError = Reader.Error || Allocator.Error || error{Overflow};
 
 pub fn deserialize(gpa: Allocator, text: []const u8) DecodeError!EnvDiff {
-    const size = std.base64.url_safe_no_pad.Decoder.calcSizeForSlice(text) catch
-        return error.InvalidEncoding;
+    const codec = stdx.base64.url_safe_no_pad;
+    const size = codec.decodedLen(text) catch return error.InvalidEncoding;
     const blob = try gpa.alloc(u8, size);
     defer gpa.free(blob);
-    std.base64.url_safe_no_pad.Decoder.decode(blob, text) catch return error.InvalidEncoding;
+    _ = codec.decode(blob, text) catch return error.InvalidEncoding;
 
     var reader: Reader = .fixed(blob);
     const found = reader.takeByte() catch return error.InvalidEncoding;

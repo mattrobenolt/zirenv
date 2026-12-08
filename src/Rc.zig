@@ -106,9 +106,7 @@ pub fn status(self: *const Rc, io: Io) AllowStatus {
     for (self.config.whitelist_exact) |exact| {
         if (std.mem.eql(u8, exact, self.path)) return .allowed;
     }
-    for (self.config.whitelist_prefix) |prefix| {
-        if (std.mem.startsWith(u8, self.path, prefix)) return .allowed;
-    }
+    if (self.config.whitelist_prefixes.getLongestPrefix(self.path) != null) return .allowed;
     return .not_allowed;
 }
 

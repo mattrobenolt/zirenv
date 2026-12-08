@@ -5,108 +5,204 @@
 //! when the answer is yes or the directory moved.
 
 const std = @import("std");
-const build_options = @import("build_options");
-const stdlib = @import("stdlib.zig").text;
-
-const EnvDiff = @import("EnvDiff.zig");
-const Config = @import("Config.zig");
-const Rc = @import("Rc.zig");
-const activate = @import("activate.zig");
-const declare = @import("declare.zig");
-const shell = @import("shell.zig");
-const watch = @import("watch.zig");
-const dotenv = @import("dotenv.zig");
-const scan = @import("scan.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const print = std.debug.print;
-
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const Env = std.process.Environ.Map;
 const Writer = Io.Writer;
-
+const testing = std.testing;
+const process = std.process;
+const build_options = @import("build_options");
 const version = build_options.version;
 const compat_version = build_options.compat_version;
 
-pub fn main(init: std.process.Init) !void {
+const activate = @import("activate.zig");
+const Config = @import("Config.zig");
+const declare = @import("declare.zig");
+const dotenv = @import("dotenv.zig");
+const EnvDiff = @import("EnvDiff.zig");
+const Rc = @import("Rc.zig");
+const scan = @import("scan.zig");
+const shell = @import("shell.zig");
+const stdlib = @import("stdlib.zig").text;
+const watch = @import("watch.zig");
+const cli = @import("cli");
+
+pub fn main(init: process.Init) !void {
     const gpa = init.arena.allocator();
     const io = init.io;
     const raw_args = try init.minimal.args.toSlice(gpa);
     const env = init.environ_map;
-    const self_path = std.process.executablePathAlloc(io, gpa) catch |err| blk: {
+    const self_path = process.executablePathAlloc(io, gpa) catch |err| blk: {
         std.log.debug("executable path: {s}", .{@errorName(err)});
         break :blk "direnv";
     };
 
-    const args = try gpa.alloc([]const u8, raw_args.len);
-    for (raw_args, 0..) |arg, index| args[index] = arg;
+    const tokens = try gpa.alloc([]const u8, raw_args.len);
+    for (raw_args, 0..) |arg, index| tokens[index] = spelling(arg);
 
     var buffer: [16 * 1024]u8 = undefined;
     var file_writer: Io.File.Writer = .init(.stdout(), io, &buffer);
     const out = &file_writer.interface;
 
-    run(gpa, io, env, args, self_path, out) catch |err| {
+    run(gpa, io, env, tokens, self_path, out) catch |err| {
         // A closed pipe (`zirenv status | head`) is not an error.
-        if (err == error.WriteFailed) std.process.exit(0);
+        if (err == error.WriteFailed) process.exit(0);
         // The message is the only thing that matters now; a failing flush of
         // already-buffered output cannot be reported anywhere.
         out.flush() catch |flush_err| {
             std.log.debug("flush before exit: {s}", .{@errorName(flush_err)});
         };
         print("direnv: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
+        process.exit(1);
     };
     try out.flush();
+}
+
+/// direnv accepts `-json`, `-status`, and `-error` as long options with one
+/// dash. The cursor reads those as short clusters, so rewrite them first.
+fn spelling(token: []const u8) []const u8 {
+    if (std.mem.eql(u8, token, "-json")) return "--json";
+    if (std.mem.eql(u8, token, "-status")) return "--status";
+    if (std.mem.eql(u8, token, "-error")) return "--error";
+    return token;
+}
+
+/// Every command name, with hyphens turned into underscores for the lookup.
+const Command = enum {
+    allow,
+    apply_dump,
+    block,
+    check_required,
+    current,
+    deny,
+    disallow,
+    dotenv,
+    dump,
+    edit,
+    exec,
+    @"export",
+    fetchurl,
+    grant,
+    help,
+    hook,
+    log,
+    permit,
+    prune,
+    reload,
+    revoke,
+    show_dump,
+    status,
+    stdlib,
+    version,
+    watch,
+    watch_dir,
+    watch_list,
+    watch_print,
+};
+
+fn parseCommand(name: []const u8) !Command {
+    var buffer: [48]u8 = undefined;
+    if (name.len > buffer.len) return error.UnknownCommand;
+    for (name, 0..) |byte, index| buffer[index] = if (byte == '-') '_' else byte;
+    return std.meta.stringToEnum(Command, buffer[0..name.len]) orelse error.UnknownCommand;
 }
 
 fn run(
     gpa: Allocator,
     io: Io,
-    env: *Env,
-    args: []const []const u8,
+    env: *process.Environ.Map,
+    tokens: []const []const u8,
     self_path: []const u8,
     out: *Writer,
 ) !void {
-    const name = if (args.len > 1) args[1] else "";
-    const rest = if (args.len > 2) args[2..] else &.{};
+    var cursor: cli.Args = .fromSlice(if (tokens.len > 1) tokens[1..] else &.{});
+    if (tokens.len > 0) cursor.program_name = tokens[0];
 
-    // `--version` is what nix-direnv probes with, so it has to answer.
-    if (std.mem.eql(u8, name, "version") or std.mem.eql(u8, name, "--version"))
-        return cmdVersion(rest, out);
-    if (std.mem.eql(u8, name, "hook")) return cmdHook(gpa, self_path, rest, out);
-    if (std.mem.eql(u8, name, "stdlib")) return cmdStdlib(gpa, self_path, out);
-    if (isHelp(name)) return help(out);
-    if (name.len == 0) {
+    // Global flags come before the command; stop at the first positional.
+    var command_name: ?[]const u8 = null;
+    while (cursor.next()) |token| switch (token) {
+        .positional => |name| {
+            command_name = name;
+            break;
+        },
+        .option => |opt| {
+            if (opt.isSwitch("version", null)) return cmdVersion(&cursor, out);
+            if (opt.isSwitch("help", 'h')) return help(out);
+            return error.UnknownOption;
+        },
+    };
+
+    const name = command_name orelse {
         try out.print("direnv v{s}\n", .{compat_version});
         return help(out);
-    }
+    };
 
     const config = try Config.init(gpa, io, env, self_path);
+    switch (try parseCommand(name)) {
+        .allow, .permit, .grant => return cmdAllow(gpa, io, &config, &cursor, .allow, out),
+        .block, .deny, .disallow, .revoke => return cmdAllow(gpa, io, &config, &cursor, .deny, out),
+        .apply_dump => return cmdApplyDump(gpa, io, env, &cursor, out),
+        .check_required => return cmdCheckRequired(gpa, io, &config, &cursor, out),
+        .current => return cmdCurrent(gpa, io, env, &cursor),
+        .dotenv => return cmdDotenv(gpa, io, env, &cursor, out),
+        .dump => return cmdDump(gpa, io, env, &cursor, out),
+        .edit => return cmdEdit(gpa, io, env, &config, &cursor),
+        .exec => return cmdExec(gpa, io, env, &config, &cursor, out),
+        .@"export" => return cmdExport(gpa, io, env, &config, &cursor, out),
+        .fetchurl => return cmdFetchurl(gpa, io, &config, &cursor, out),
+        .help => return help(out),
+        .hook => return cmdHook(gpa, self_path, &cursor, out),
+        .log => return cmdLog(&config, &cursor),
+        .prune => return cmdPrune(gpa, io, &config, out),
+        .reload => return cmdReload(gpa, io, &config),
+        .show_dump => return cmdShowDump(gpa, io, &cursor, out),
+        .status => return cmdStatus(gpa, io, env, &config, &cursor, out),
+        .stdlib => return cmdStdlib(gpa, self_path, out),
+        .version => return cmdVersion(&cursor, out),
+        .watch, .watch_dir => return cmdWatch(gpa, env, &cursor, out),
+        .watch_list => return cmdWatchList(gpa, io, env, &cursor, out),
+        .watch_print => return cmdWatchPrint(gpa, env, &cursor, out),
+    }
+}
 
-    if (std.mem.eql(u8, name, "export")) return cmdExport(gpa, io, env, &config, rest, out);
-    if (isAllowAlias(name)) return cmdAllow(gpa, io, &config, rest, .allow, out);
-    if (isDenyAlias(name)) return cmdAllow(gpa, io, &config, rest, .deny, out);
-    if (std.mem.eql(u8, name, "reload")) return cmdReload(gpa, io, &config);
-    if (std.mem.eql(u8, name, "status")) return cmdStatus(gpa, io, env, &config, rest, out);
-    if (std.mem.eql(u8, name, "exec")) return cmdExec(gpa, io, env, &config, rest, out);
-    if (std.mem.eql(u8, name, "log")) return cmdLog(&config, rest);
-    if (std.mem.eql(u8, name, "prune")) return cmdPrune(gpa, io, &config, out);
-    if (std.mem.eql(u8, name, "edit")) return cmdEdit(gpa, io, env, &config, rest);
-    if (std.mem.eql(u8, name, "dump")) return cmdDump(gpa, io, env, rest, out);
-    if (std.mem.eql(u8, name, "show_dump")) return cmdShowDump(gpa, io, rest, out);
-    if (std.mem.eql(u8, name, "apply_dump")) return cmdApplyDump(gpa, io, env, rest, out);
-    if (std.mem.eql(u8, name, "dotenv")) return cmdDotenv(gpa, io, env, rest, out);
-    if (std.mem.eql(u8, name, "watch")) return cmdWatch(gpa, env, rest, out);
-    if (std.mem.eql(u8, name, "watch-dir")) return cmdWatch(gpa, env, rest, out);
-    if (std.mem.eql(u8, name, "watch-list")) return cmdWatchList(gpa, io, env, rest, out);
-    if (std.mem.eql(u8, name, "watch-print")) return cmdWatchPrint(gpa, env, rest, out);
-    if (std.mem.eql(u8, name, "current")) return cmdCurrent(gpa, io, env, rest);
-    if (std.mem.eql(u8, name, "check-required"))
-        return cmdCheckRequired(gpa, io, &config, rest, out);
-    if (std.mem.eql(u8, name, "fetchurl")) return cmdFetchurl(gpa, io, &config, rest, out);
+/// The next positional, or null when the cursor is spent. An option where a
+/// positional belongs is an error the command reports.
+fn firstPositional(cursor: *cli.Args) !?[]const u8 {
+    while (cursor.next()) |token| switch (token) {
+        .positional => |value| return value,
+        .option => return error.UnknownOption,
+    };
+    return null;
+}
 
-    try out.print("direnv: unknown command \"{s}\"\n", .{name});
-    return error.UnknownCommand;
+fn restPositionals(gpa: Allocator, cursor: *cli.Args) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    while (cursor.next()) |token| switch (token) {
+        .positional => |value| try list.append(gpa, value),
+        .option => return error.UnknownOption,
+    };
+    return list.toOwnedSlice(gpa);
+}
+
+/// Everything left, unclassified. `exec` hands its tail to another command.
+fn restRaw(gpa: Allocator, cursor: *cli.Args) ![]const []const u8 {
+    var list: std.ArrayList([]const u8) = .empty;
+    while (cursor.nextRaw()) |value| try list.append(gpa, value);
+    return list.toOwnedSlice(gpa);
+}
+
+/// True when the cursor holds nothing but this switch.
+fn takeFlag(cursor: *cli.Args, long: []const u8, short: ?u8) !bool {
+    var found = false;
+    while (cursor.next()) |token| switch (token) {
+        .option => |opt| {
+            if (!opt.isSwitch(long, short)) return error.UnknownOption;
+            found = true;
+        },
+        .positional => return error.UnknownOption,
+    };
+    return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,12 +212,12 @@ fn run(
 fn cmdExport(
     gpa: Allocator,
     io: Io,
-    env: *Env,
+    env: *process.Environ.Map,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    const target = if (args.len > 0) args[0] else "";
+    const target = try firstPositional(cursor) orelse "";
     // `export json` is not a shell, but editors and other tools read it.
     const as_json = std.mem.eql(u8, target, "json");
     const kind = shellOrJson(target) orelse return error.UnknownShell;
@@ -157,14 +253,14 @@ fn cmdExport(
 /// A directory change inside the same project invokes the binary with nothing
 /// actually changed. The watch list is the same question the hook asks, with
 /// real `stat` calls instead of `[[ -nt ]]`.
-fn reloadNeeded(gpa: Allocator, io: Io, env: *Env) !bool {
+fn reloadNeeded(gpa: Allocator, io: Io, env: *process.Environ.Map) !bool {
     const stamp_path = env.get("DIRENV_STAMP") orelse return true;
     const stamp_mtime = watch.stampTime(io, stamp_path) orelse return true;
     const entries = try watch.parse(gpa, env.get("DIRENV_WATCHES") orelse "");
     return watch.stale(io, entries, stamp_mtime);
 }
 
-fn revert(gpa: Allocator, env: *Env) !Env {
+fn revert(gpa: Allocator, env: *process.Environ.Map) !process.Environ.Map {
     const stored = env.get("DIRENV_DIFF") orelse return env.clone(gpa);
     const diff = EnvDiff.deserialize(gpa, stored) catch return env.clone(gpa);
     return diff.revert(gpa, env.*);
@@ -175,8 +271,8 @@ fn loadRc(
     io: Io,
     config: *const Config,
     path: []const u8,
-    previous: Env,
-) !Env {
+    previous: process.Environ.Map,
+) !process.Environ.Map {
     const rc = try Rc.fromPath(gpa, io, config, path);
 
     switch (rc.status(io)) {
@@ -195,7 +291,7 @@ fn loadRc(
     var new_env = outcome.env;
 
     if (!config.hide_env_diff) {
-        const shown = try EnvDiff.build(gpa, previous, new_env);
+        const shown: EnvDiff = try .build(gpa, previous, new_env);
         try logDiff(gpa, &shown);
     }
     if (outcome.failed) print("direnv: error loading {s}\n", .{rc.path});
@@ -247,8 +343,8 @@ fn blockedContext(
     io: Io,
     config: *const Config,
     path: []const u8,
-    previous: Env,
-) !Env {
+    previous: process.Environ.Map,
+) !process.Environ.Map {
     var new_env = try previous.clone(gpa);
     try recordContext(gpa, io, config, &new_env, path, previous);
     return new_env;
@@ -256,7 +352,12 @@ fn blockedContext(
 
 /// Leaving a directory: the previous environment, with every `DIRENV_*` name
 /// gone, plus the record that says "I looked and there is no rc here".
-fn unload(gpa: Allocator, io: Io, config: *const Config, previous: Env) !Env {
+fn unload(
+    gpa: Allocator,
+    io: Io,
+    config: *const Config,
+    previous: process.Environ.Map,
+) !process.Environ.Map {
     var new_env = try previous.clone(gpa);
     var index: usize = 0;
     while (index < new_env.count()) {
@@ -306,9 +407,9 @@ fn recordContext(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    new_env: *Env,
+    new_env: *process.Environ.Map,
     path: []const u8,
-    previous: Env,
+    previous: process.Environ.Map,
 ) !void {
     const dir = Io.Dir.path.dirname(path) orelse "/";
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{dir}));
@@ -329,7 +430,7 @@ fn normaliseWatches(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    new_env: *Env,
+    new_env: *process.Environ.Map,
 ) ![]watch.Entry {
     var entries: std.ArrayList(watch.Entry) = .empty;
     const raw = new_env.get("DIRENV_WATCHES") orelse "";
@@ -394,14 +495,15 @@ fn logDiff(gpa: Allocator, diff: *const EnvDiff) !void {
 fn cmdDump(
     gpa: Allocator,
     io: Io,
-    env: *Env,
-    args: []const []const u8,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    const format = if (args.len > 0) args[0] else "";
+    const format = try firstPositional(cursor) orelse "";
     const json = std.mem.eql(u8, format, "json");
 
-    const target = if (args.len > 1 and args[1].len > 0) args[1] else null;
+    const second = try firstPositional(cursor);
+    const target = if (second != null and second.?.len > 0) second.? else null;
     if (target) |path| {
         var file_writer_buffer: [16 * 1024]u8 = undefined;
         const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.DumpFailed;
@@ -414,7 +516,7 @@ fn cmdDump(
     try writeDump(gpa, env, json, out);
 }
 
-fn writeDump(gpa: Allocator, env: *Env, json: bool, out: *Writer) !void {
+fn writeDump(gpa: Allocator, env: *process.Environ.Map, json: bool, out: *Writer) !void {
     const names = try gpa.alloc([]const u8, env.count());
     defer gpa.free(names);
     for (env.keys(), 0..) |key, index| names[index] = key;
@@ -484,21 +586,20 @@ fn writeDeclareValue(gpa: Allocator, out: *Writer, value: []const u8) !void {
 fn cmdApplyDump(
     gpa: Allocator,
     io: Io,
-    env: *Env,
-    args: []const []const u8,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    if (args.len < 1) return error.InvalidArguments;
-    const text = Io.Dir.cwd().readFileAlloc(io, args[0], gpa, .limited(8 << 20)) catch
+    const path = try firstPositional(cursor) orelse return error.InvalidArguments;
+    const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch
         return error.DumpFailed;
     const dumped = try declare.parse(gpa, text);
     const diff = try EnvDiff.build(gpa, env.*, dumped);
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
-fn cmdShowDump(gpa: Allocator, io: Io, args: []const []const u8, out: *Writer) !void {
-    if (args.len < 1) return error.InvalidArguments;
-    const input = args[0];
+fn cmdShowDump(gpa: Allocator, io: Io, cursor: *cli.Args, out: *Writer) !void {
+    const input = try firstPositional(cursor) orelse return error.InvalidArguments;
 
     if (EnvDiff.deserialize(gpa, input)) |diff| {
         try out.writeAll("# previous\n");
@@ -539,8 +640,8 @@ fn cmdShowDump(gpa: Allocator, io: Io, args: []const []const u8, out: *Writer) !
 
 /// `watch-print [--null]` lists what is watched, for tools that want to look
 /// at the same set the hook does.
-fn cmdWatchPrint(gpa: Allocator, env: *Env, args: []const []const u8, out: *Writer) !void {
-    const separator: u8 = if (args.len > 0 and std.mem.eql(u8, args[0], "--null")) 0 else '\n';
+fn cmdWatchPrint(gpa: Allocator, env: *process.Environ.Map, cursor: *cli.Args, out: *Writer) !void {
+    const separator: u8 = if (try takeFlag(cursor, "null", null)) 0 else '\n';
     const entries = try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", ""));
     for (entries) |entry| {
         try out.writeAll(entry.path);
@@ -551,9 +652,15 @@ fn cmdWatchPrint(gpa: Allocator, env: *Env, args: []const []const u8, out: *Writ
 /// `watch-list [shell]` reads `<mtime> <path>` lines on stdin, the way a
 /// tool that stats files itself would, and folds them into `DIRENV_WATCHES`.
 /// The mtime is ignored: staleness here is decided against the stamp file.
-fn cmdWatchList(gpa: Allocator, io: Io, env: *Env, args: []const []const u8, out: *Writer) !void {
-    const kind = shell.Kind.detect(if (args.len > 0) args[0] else "bash") orelse
-        return error.UnknownShell;
+fn cmdWatchList(
+    gpa: Allocator,
+    io: Io,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
+    out: *Writer,
+) !void {
+    const target = try firstPositional(cursor) orelse "bash";
+    const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
     var buffer: [8192]u8 = undefined;
     var reader = Io.File.stdin().reader(io, &buffer);
     const text = reader.interface.allocRemaining(gpa, .limited(16 << 20)) catch "";
@@ -579,32 +686,34 @@ fn cmdWatchList(gpa: Allocator, io: Io, env: *Env, args: []const []const u8, out
 
 /// `current <path>` exits 0 when the file has not changed since the last
 /// activation, and 1 when it has. It is what `show_dump` is to the debugger.
-fn cmdCurrent(gpa: Allocator, io: Io, env: *Env, args: []const []const u8) !void {
-    if (args.len < 1) return error.InvalidArguments;
-    const stamp_path = env.get("DIRENV_STAMP") orelse std.process.exit(1);
-    const stamp = watch.stampTime(io, stamp_path) orelse std.process.exit(1);
+fn cmdCurrent(gpa: Allocator, io: Io, env: *process.Environ.Map, cursor: *cli.Args) !void {
+    const path = try firstPositional(cursor) orelse return error.InvalidArguments;
+    const stamp_path = env.get("DIRENV_STAMP") orelse process.exit(1);
+    const stamp = watch.stampTime(io, stamp_path) orelse process.exit(1);
 
     const entries = try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", ""));
     for (entries) |entry| {
-        if (!std.mem.eql(u8, entry.path, args[0])) continue;
-        const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch std.process.exit(1);
-        if (stat.mtime.nanoseconds > stamp.nanoseconds) std.process.exit(1);
+        if (!std.mem.eql(u8, entry.path, path)) continue;
+        const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch process.exit(1);
+        if (stat.mtime.nanoseconds > stamp.nanoseconds) process.exit(1);
         return;
     }
     // A path that is not watched cannot be current.
-    std.process.exit(1);
+    process.exit(1);
 }
 
 /// `watch <shell> <path>...` records paths in the same variable the stdlib
 /// uses. Kept for scripts written against direnv; our stdlib calls the shell
 /// function instead.
-fn cmdWatch(gpa: Allocator, env: *Env, args: []const []const u8, out: *Writer) !void {
-    if (args.len < 2) return;
+fn cmdWatch(gpa: Allocator, env: *process.Environ.Map, cursor: *cli.Args, out: *Writer) !void {
+    _ = try firstPositional(cursor); // the shell name, unused
+    const paths = try restPositionals(gpa, cursor);
+    if (paths.len == 0) return;
     const current = getOr(env, "DIRENV_WATCHES", "");
     var allocating: Writer.Allocating = .init(gpa);
     defer allocating.deinit();
     try allocating.writer.writeAll(current);
-    for (args[1..]) |path| {
+    for (paths) |path| {
         if (current.len > 0 or allocating.writer.end > 0) try allocating.writer.writeByte('\n');
         try allocating.writer.writeAll(path);
     }
@@ -615,16 +724,17 @@ fn cmdWatch(gpa: Allocator, env: *Env, args: []const []const u8, out: *Writer) !
 fn cmdDotenv(
     gpa: Allocator,
     io: Io,
-    env: *Env,
-    args: []const []const u8,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
     _ = env;
-    const target = if (args.len > 1) args[1] else ".env";
+    _ = try firstPositional(cursor); // the shell name, unused
+    const target = try firstPositional(cursor) orelse ".env";
     const text = Io.Dir.cwd().readFileAlloc(io, target, gpa, .limited(1 << 20)) catch
         return error.FileNotFound;
     const parsed = try dotenv.parse(gpa, text);
-    const diff = try EnvDiff.build(gpa, Env.init(gpa), parsed);
+    const diff = try EnvDiff.build(gpa, .init(gpa), parsed);
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
@@ -636,12 +746,11 @@ fn cmdFetchurl(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    if (args.len < 1) return error.InvalidArguments;
-    const url = args[0];
-    const expected: ?[]const u8 = if (args.len > 1) args[1] else null;
+    const url = try firstPositional(cursor) orelse return error.InvalidArguments;
+    const expected = try firstPositional(cursor);
     const cas_dir = try Io.Dir.path.join(gpa, &.{ config.cache_dir, "cas" });
 
     var client: std.http.Client = .{ .allocator = gpa, .io = io };
@@ -725,17 +834,17 @@ fn sriEqual(left: []const u8, right: []const u8) bool {
 fn cmdEdit(
     gpa: Allocator,
     io: Io,
-    env: *Env,
+    env: *process.Environ.Map,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
 ) !void {
-    const rc: Rc = if (args.len > 0)
-        try Rc.fromPath(gpa, io, config, args[0])
+    const rc: Rc = if (try firstPositional(cursor)) |path|
+        try Rc.fromPath(gpa, io, config, path)
     else
         (try Rc.find(gpa, io, config)) orelse return error.NoRcFound;
 
     const editor = env.get("EDITOR") orelse env.get("VISUAL") orelse "vi";
-    var child = try std.process.spawn(io, .{
+    var child = try process.spawn(io, .{
         .argv = &.{ editor, rc.path },
         .stdin = .inherit,
         .stdout = .inherit,
@@ -761,16 +870,25 @@ fn sortedLessThan(_: void, left: []const u8, right: []const u8) bool {
 /// project: nix-direnv refuses to load an rc unless the binary claims 2.21.3
 /// or newer, so the build number would break every flake. `--build` prints
 /// ours.
-fn cmdVersion(args: []const []const u8, out: *Writer) !void {
-    if (args.len == 0) {
-        try out.print("{s}\n", .{compat_version});
-        return;
-    }
-    if (std.mem.eql(u8, args[0], "--build")) {
+fn cmdVersion(cursor: *cli.Args, out: *Writer) !void {
+    var build = false;
+    var wanted: ?[]const u8 = null;
+    while (cursor.next()) |token| switch (token) {
+        .option => |opt| {
+            if (!opt.isSwitch("build", null)) return error.UnknownOption;
+            build = true;
+        },
+        .positional => |value| wanted = value,
+    };
+    if (build) {
         try out.print("{s}\n", .{version});
         return;
     }
-    if (!atLeast(compat_version, args[0])) return error.VersionTooOld;
+    if (wanted) |want| {
+        if (!atLeast(compat_version, want)) return error.VersionTooOld;
+        return;
+    }
+    try out.print("{s}\n", .{compat_version});
 }
 
 fn atLeast(have: []const u8, want: []const u8) bool {
@@ -797,8 +915,8 @@ fn componentToInt(text: []const u8) u32 {
     return value;
 }
 
-fn cmdHook(gpa: Allocator, self_path: []const u8, args: []const []const u8, out: *Writer) !void {
-    const target = if (args.len > 0) args[0] else "";
+fn cmdHook(gpa: Allocator, self_path: []const u8, cursor: *cli.Args, out: *Writer) !void {
+    const target = try firstPositional(cursor) orelse "";
     const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
     const text = try shell.hook(gpa, kind, self_path);
     try out.writeAll(text);
@@ -817,11 +935,11 @@ fn cmdAllow(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
     action: AllowAction,
     out: *Writer,
 ) !void {
-    const path: ?[]const u8 = if (args.len > 0) args[0] else null;
+    const path = try firstPositional(cursor);
     const rc: Rc = if (path) |given|
         try Rc.fromPath(gpa, io, config, given)
     else
@@ -852,13 +970,16 @@ fn cmdCheckRequired(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    if (args.len < 3) return error.InvalidArguments;
-    const kind = shell.Kind.detect(args[0]) orelse return error.UnknownShell;
+    const target = try firstPositional(cursor) orelse return error.InvalidArguments;
+    const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
     _ = kind;
-    const rc_path = try absolute(gpa, config.work_dir, args[1]);
+    const given_rc = try firstPositional(cursor) orelse return error.InvalidArguments;
+    const paths = try restPositionals(gpa, cursor);
+    if (paths.len == 0) return error.InvalidArguments;
+    const rc_path = try absolute(gpa, config.work_dir, given_rc);
     const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
     const base = try Io.Dir.path.join(gpa, &.{
         try config.allowedRequiredDir(gpa),
@@ -866,7 +987,7 @@ fn cmdCheckRequired(
     });
 
     var missing: std.ArrayList([]const u8) = .empty;
-    for (args[2..]) |relative| {
+    for (paths) |relative| {
         if (Io.Dir.path.isAbsolute(relative) or std.mem.find(u8, relative, "..") != null) {
             try rejectRequired(gpa, out, "path must be relative and inside the rc directory");
             return;
@@ -940,16 +1061,26 @@ fn cmdReload(gpa: Allocator, io: Io, config: *const Config) !void {
     print("direnv: reloading\n", .{});
 }
 
-fn cmdLog(config: *const Config, args: []const []const u8) !void {
+const LogKind = enum { status, @"error" };
+
+fn cmdLog(config: *const Config, cursor: *cli.Args) !void {
     _ = config;
-    if (args.len != 2) return error.InvalidArguments;
-    const kind = args[0];
-    const message = args[1];
-    if (std.mem.eql(u8, kind, "--status") or std.mem.eql(u8, kind, "-status")) {
-        print("{s}\n", .{message});
-    } else if (std.mem.eql(u8, kind, "--error") or std.mem.eql(u8, kind, "-error")) {
-        print("{s}\n", .{message});
-    } else return error.InvalidArguments;
+    var kind: ?LogKind = null;
+    var message: ?[]const u8 = null;
+    while (cursor.next()) |token| switch (token) {
+        .option => |opt| {
+            if (opt.isSwitch("status", null)) {
+                kind = .status;
+            } else if (opt.isSwitch("error", null)) {
+                kind = .@"error";
+            } else return error.UnknownOption;
+        },
+        .positional => |value| message = value,
+    };
+    if (kind == null or message == null) return error.InvalidArguments;
+    // The colours are the caller's config, which the rc context already
+    // resolved; this command only exists for scripts written against it.
+    print("{s}\n", .{message.?});
 }
 
 /// An allow entry is stale when its rc is gone, or when the rc's contents no
@@ -990,12 +1121,12 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
 fn cmdStatus(
     gpa: Allocator,
     io: Io,
-    env: *Env,
+    env: *process.Environ.Map,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    if (args.len > 0 and isJsonFlag(args[0])) {
+    if (try takeFlag(cursor, "json", null)) {
         return statusJson(gpa, io, env, config, out);
     }
     try out.print("direnv exec path {s}\n", .{config.self_path});
@@ -1014,7 +1145,13 @@ fn cmdStatus(
 
 /// The same object direnv prints: enough for an editor plugin to know whether
 /// the current directory has an rc and whether it is allowed.
-fn statusJson(gpa: Allocator, io: Io, env: *Env, config: *const Config, out: *Writer) !void {
+fn statusJson(
+    gpa: Allocator,
+    io: Io,
+    env: *process.Environ.Map,
+    config: *const Config,
+    out: *Writer,
+) !void {
     try out.writeAll("{\n  \"config\": {\n    \"SelfPath\": \"");
     try writeJsonString(out, config.self_path);
     try out.writeAll("\",\n    \"ConfigDir\": \"");
@@ -1057,15 +1194,17 @@ fn writeRcJson(
 fn cmdExec(
     gpa: Allocator,
     io: Io,
-    env: *Env,
+    env: *process.Environ.Map,
     config: *const Config,
-    args: []const []const u8,
+    cursor: *cli.Args,
     out: *Writer,
 ) !void {
     _ = out;
-    if (args.len < 2) return error.InvalidArguments;
-    const dir = args[0];
-    const command = args[1..];
+    const dir = try firstPositional(cursor) orelse return error.InvalidArguments;
+    // Everything after the directory belongs to the command being run, not to
+    // this one, so it is taken raw.
+    const command = try restRaw(gpa, cursor);
+    if (command.len == 0) return error.InvalidArguments;
 
     var scoped = config.*;
     scoped.work_dir = try absolute(gpa, config.work_dir, dir);
@@ -1073,7 +1212,7 @@ fn cmdExec(
     const previous = try revert(gpa, env);
     const outcome = try activate.run(gpa, io, &scoped, rc.path, rc.contents, previous);
 
-    var child = try std.process.spawn(io, .{
+    var child = try process.spawn(io, .{
         .argv = command,
         .cwd = .{ .path = scoped.work_dir },
         .environ_map = &outcome.env,
@@ -1083,8 +1222,8 @@ fn cmdExec(
     });
     const term = try child.wait(io);
     switch (term) {
-        .exited => |code| if (code != 0) std.process.exit(@intCast(code)),
-        else => std.process.exit(1),
+        .exited => |code| if (code != 0) process.exit(@intCast(code)),
+        else => process.exit(1),
     }
 }
 
@@ -1093,37 +1232,14 @@ fn absolute(gpa: Allocator, base: []const u8, path: []const u8) ![]const u8 {
     return Io.Dir.path.join(gpa, &.{ base, path });
 }
 
-fn getOr(env: *Env, key: []const u8, fallback: []const u8) []const u8 {
+fn getOr(env: *process.Environ.Map, key: []const u8, fallback: []const u8) []const u8 {
     return env.get(key) orelse fallback;
-}
-
-fn isHelp(name: []const u8) bool {
-    return std.mem.eql(u8, name, "help") or
-        std.mem.eql(u8, name, "--help") or
-        std.mem.eql(u8, name, "-h");
-}
-
-fn isAllowAlias(name: []const u8) bool {
-    return std.mem.eql(u8, name, "allow") or
-        std.mem.eql(u8, name, "permit") or
-        std.mem.eql(u8, name, "grant");
-}
-
-fn isDenyAlias(name: []const u8) bool {
-    return std.mem.eql(u8, name, "deny") or
-        std.mem.eql(u8, name, "block") or
-        std.mem.eql(u8, name, "disallow") or
-        std.mem.eql(u8, name, "revoke");
 }
 
 /// `json` is not a shell, but it is a valid export target.
 fn shellOrJson(target: []const u8) ?shell.Kind {
     if (std.mem.eql(u8, target, "json")) return .bash;
     return shell.Kind.detect(target);
-}
-
-fn isJsonFlag(arg: []const u8) bool {
-    return std.mem.eql(u8, arg, "--json") or std.mem.eql(u8, arg, "-json");
 }
 
 fn isTrue(value: []const u8) bool {
@@ -1172,8 +1288,6 @@ fn help(out: *Writer) !void {
         \\
     );
 }
-
-const testing = std.testing;
 
 // Referenced so the test runner collects the tests in every module, not just
 // this one. Zig only analyzes what the root reaches.

@@ -8,9 +8,13 @@ pub fn build(b: *std.Build) void {
     const version = getVersion(b);
 
     const toml = b.dependency("toml", .{ .target = target, .optimize = optimize });
+    const cli = b.dependency("cli", .{ .target = target, .optimize = optimize });
+    const stdx = b.dependency("stdx", .{ .target = target, .optimize = optimize });
 
     const imports: []const std.Build.Module.Import = &.{
         .{ .name = "toml", .module = toml.module("toml") },
+        .{ .name = "cli", .module = cli.module("cli") },
+        .{ .name = "stdx", .module = stdx.module("stdx") },
     };
 
     const exe_mod = b.createModule(.{
