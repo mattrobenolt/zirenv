@@ -124,7 +124,7 @@ fn cmdExport(
     const target = if (args.len > 0) args[0] else "";
     // `export json` is not a shell, but editors and other tools read it.
     const as_json = std.mem.eql(u8, target, "json");
-    const kind = if (as_json) shell.Kind.bash else shell.Kind.detect(target) orelse return error.UnknownShell;
+    const kind = shellOrJson(target) orelse return error.UnknownShell;
     if (env.get("DIRENV_DISABLE")) |value| {
         if (isTrue(value)) return;
     }
@@ -1114,6 +1114,12 @@ fn isDenyAlias(name: []const u8) bool {
         std.mem.eql(u8, name, "block") or
         std.mem.eql(u8, name, "disallow") or
         std.mem.eql(u8, name, "revoke");
+}
+
+/// `json` is not a shell, but it is a valid export target.
+fn shellOrJson(target: []const u8) ?shell.Kind {
+    if (std.mem.eql(u8, target, "json")) return .bash;
+    return shell.Kind.detect(target);
 }
 
 fn isJsonFlag(arg: []const u8) bool {

@@ -61,7 +61,17 @@ pub fn run(
         child_env.put("DIRENV_SKIP_LIBS", "1") catch return error.OutOfMemory;
     }
 
-    const argv: []const []const u8 = &.{ config.bash_path, "-c", script, "direnv", rc_path };
+    // "$1" is the rc and "$2" its directory: the bootstrap needs the directory
+    // because it sources the rc from there, the way `source_env` does.
+    const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
+    const argv: []const []const u8 = &.{
+        config.bash_path,
+        "-c",
+        script,
+        "direnv",
+        rc_path,
+        rc_dir,
+    };
     var child = std.process.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = config.work_dir },

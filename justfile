@@ -19,14 +19,17 @@ test-release-safe:
 [doc("Compare against direnv: `just bench`, or `just bench --flake ~/code/project`")]
 [group("test")]
 bench *ARGS:
-    zig build -Doptimize=fast
-    ./bench/bench.sh {{ ARGS }}
+    # A separate prefix per optimize mode: the install step will not rewrite a
+    # binary it believes it already installed, so sharing zig-out with a debug
+    # build leaves a slow binary in place.
+    zig build -Doptimize=fast -p zig-out/fast
+    ZIRENV=$PWD/zig-out/fast/bin/zirenv ./bench/bench.sh {{ ARGS }}
 
 [doc("Compare this build against the installed direnv, directory by directory")]
 [group("test")]
 parity *ARGS:
-    zig build -Doptimize=fast
-    ./test/parity.sh {{ ARGS }}
+    zig build -Doptimize=fast -p zig-out/fast
+    ./test/parity.sh $PWD/zig-out/fast/bin/zirenv {{ ARGS }}
 
 [doc("The gate: tests in both modes, and parity")]
 [group("ci")]

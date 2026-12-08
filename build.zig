@@ -9,6 +9,10 @@ pub fn build(b: *std.Build) void {
 
     const toml = b.dependency("toml", .{ .target = target, .optimize = optimize });
 
+    const imports: []const std.Build.Module.Import = &.{
+        .{ .name = "toml", .module = toml.module("toml") },
+    };
+
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -16,9 +20,7 @@ pub fn build(b: *std.Build) void {
         // A release binary carries no DWARF: nobody debugs the shipped copy,
         // and it halves the file.
         .strip = optimize != .debug,
-        .imports = &.{
-            .{ .name = "toml", .module = toml.module("toml") },
-        },
+        .imports = imports,
     });
 
     const options = b.addOptions();
@@ -45,9 +47,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{
-            .{ .name = "toml", .module = toml.module("toml") },
-        },
+        .imports = imports,
     });
     test_mod.addOptions("build_options", options);
     const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;

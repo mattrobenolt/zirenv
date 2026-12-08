@@ -5,12 +5,17 @@
 # the output is evaluated in a fresh zsh, and the resulting environment is
 # compared after dropping the DIRENV_* bookkeeping, which is allowed to differ.
 #
-#   test/parity.sh [path-to-other-direnv]
+#   test/parity.sh [path-to-zirenv] [path-to-direnv]
 
 set -uo pipefail
 
-ours=${1:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/bin/direnv}
+ours=${1:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/bin/zirenv}
 theirs=${2:-$(command -v direnv)}
+
+if [[ ! -x $ours ]]; then
+  printf 'no zirenv at %s\n' "$ours" >&2
+  exit 2
+fi
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
@@ -42,7 +47,10 @@ check() {
   fi
 }
 
-mkdir -p "$root/home"
+mkdir -p "$root/home/.config/direnv"
+# Without this both tools refuse to load the fixtures, and every comparison
+# below would pass because neither side did anything.
+printf '[whitelist]\nprefix = ["/"]\n' >"$root/home/.config/direnv/direnv.toml"
 
 # 1. A plain export.
 mkdir -p "$root/plain"
@@ -99,11 +107,21 @@ printf 'export NESTED=1\nexport NESTED_PATH=$PWD\n' >"$root/nested/common.envrc"
 printf 'source_env ../common.envrc\nexport SUB=2\n' >"$root/nested/sub/.envrc"
 check "source_env" "$root/nested/sub"
 
-# 7. A blocked rc still records the directory, and unloads cleanly.
+# 7. A blocked rc still records the directory, and unloads cleanly. This case
+# gets its own empty config directory, because the shared one whitelists
+# everything and nothing would block.
 mkdir -p "$root/blocked"
 printf 'export BLOCKED=1\n' >"$root/blocked/.envrc"
-a=$(result "$theirs" "$root/blocked")
-b=$(result "$ours" "$root/blocked")
+blocked_result() {
+  local binary=$1
+  ( cd "$root/blocked" && clean DIRENV_CONFIG="$root/nocfg" zsh -f -c '
+      eval "$('"$binary"' export zsh 2>/dev/null)"
+      setopt nonomatch
+      unset -m "DIRENV_*"
+      env' ) | grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=)' | sort
+}
+a=$(blocked_result "$theirs")
+b=$(blocked_result "$ours")
 if [[ $a == "$b" ]]; then
   printf 'ok   blocked rc\n'
 else
