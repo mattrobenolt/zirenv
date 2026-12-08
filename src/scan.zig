@@ -13,8 +13,141 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
 
 const testing = std.testing;
+
+/// One function definition, as it appears in the file. `start..end` covers the
+/// whole definition so the caller can copy it verbatim.
+pub const Function = struct {
+    name: []const u8,
+    start: usize,
+    end: usize,
+    body: []const u8,
+};
+
+/// Every top-level function definition in a shell file, in file order.
+///
+/// The stdlib closes a function with `}` in the first column and never has one
+/// inside a body, so a line-based scan is exact for it. The two definition
+/// spellings in the wild are both handled: `name() {` and `function name {`.
+pub fn functions(gpa: Allocator, text: []const u8) Allocator.Error![]Function {
+    var found: std.ArrayList(Function) = .empty;
+    errdefer found.deinit(gpa);
+
+    var offset: usize = 0;
+    var open: ?struct { name: []const u8, start: usize } = null;
+    // The comment block directly above a definition belongs to it: keeping it
+    // with the function means an unselected function also drops its docs, and
+    // the file is mostly docs.
+    var comment_start: ?usize = null;
+    while (offset <= text.len) {
+        const line_end = std.mem.findScalarPos(u8, text, offset, '\n') orelse text.len;
+        const line = text[offset..line_end];
+        if (open) |current| {
+            if (std.mem.eql(u8, line, "}")) {
+                const stop: usize = @min(line_end + 1, text.len);
+                try found.append(gpa, .{
+                    .name = current.name,
+                    .start = current.start,
+                    .end = stop,
+                    .body = text[current.start..stop],
+                });
+                open = null;
+            }
+        } else if (definedName(line)) |name| {
+            open = .{ .name = name, .start = comment_start orelse offset };
+            comment_start = null;
+        } else if (line.len > 0 and line[0] == '#') {
+            if (comment_start == null) comment_start = offset;
+        } else {
+            comment_start = null;
+        }
+        if (line_end == text.len) break;
+        offset = line_end + 1;
+    }
+    return found.toOwnedSlice(gpa);
+}
+
+/// The file with only the functions reachable from `roots`, plus every line
+/// that is not inside a function. Definitions stay in their original order, so
+/// the result reads like a smaller copy of the file.
+pub fn emitClosure(
+    gpa: Allocator,
+    text: []const u8,
+    list: []const Function,
+    roots: []const []const u8,
+) Allocator.Error![]const u8 {
+    const marked = try gpa.alloc(bool, list.len);
+    defer gpa.free(marked);
+    @memset(marked, false);
+
+    var pending: std.ArrayList(usize) = .empty;
+    defer pending.deinit(gpa);
+    for (roots) |root| {
+        if (indexOf(list, root)) |index| try pending.append(gpa, index);
+    }
+    while (pending.pop()) |index| {
+        if (marked[index]) continue;
+        marked[index] = true;
+        for (list, 0..) |other, candidate| {
+            if (marked[candidate]) continue;
+            if (mentions(list[index].body, other.name)) {
+                try pending.append(gpa, candidate);
+            }
+        }
+    }
+
+    var out: Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    var copied: usize = 0;
+    for (list, 0..) |function, index| {
+        // Everything between two definitions is top level and always kept.
+        put(&out, text[copied..function.start]) catch return error.OutOfMemory;
+        if (marked[index]) {
+            put(&out, function.body) catch return error.OutOfMemory;
+        }
+        copied = function.end;
+    }
+    put(&out, text[copied..]) catch return error.OutOfMemory;
+    return out.toOwnedSlice();
+}
+
+fn indexOf(list: []const Function, name: []const u8) ?usize {
+    for (list, 0..) |function, index| {
+        if (std.mem.eql(u8, function.name, name)) return index;
+    }
+    return null;
+}
+
+/// Every identifier-like word in a shell file, for asking which function names
+/// appear in code we did not write. Scanning a 60 KB library once into a set is
+/// cheaper than searching it once per known name.
+pub fn wordSet(gpa: Allocator, text: []const u8) Allocator.Error!StringSet {
+    var set: StringSet = .empty;
+    errdefer set.deinit(gpa);
+    var index: usize = 0;
+    while (index < text.len) {
+        if (!isWordByte(text[index])) {
+            index += 1;
+            continue;
+        }
+        const start = index;
+        while (index < text.len and (isWordByte(text[index]) or text[index] == '.')) index += 1;
+        try set.put(gpa, text[start..index], {});
+    }
+    return set;
+}
+
+pub const StringSet = std.StringHashMapUnmanaged(void);
+
+fn put(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
+    out.writer.writeAll(bytes) catch return error.OutOfMemory;
+}
+
+fn putAll(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
+    put(out, bytes) catch return error.OutOfMemory;
+}
 
 /// True when `name` appears in `text` as a whole word. A function call is a
 /// word, so this catches `use flake` and `PATH_add bin` without matching
@@ -124,6 +257,30 @@ test "function definitions are found in both spellings" {
     try testing.expectEqual(@as(usize, 2), names.len);
     try testing.expectEqualStrings("plain", names[0]);
     try testing.expectEqualStrings("keyword", names[1]);
+}
+
+test "functions carry their span and their comment block" {
+    const gpa = testing.allocator;
+    const text = "# file header\n#\n# doc for foo\nfoo() {\n  echo x\n}\n\nbar() {\n  echo y\n}\n";
+    const list = try functions(gpa, text);
+    defer gpa.free(list);
+    try testing.expectEqual(@as(usize, 2), list.len);
+    try testing.expectEqualStrings("foo", list[0].name);
+    // The file header is contiguous with the first doc block, so it travels
+    // with the first function.
+    try testing.expect(std.mem.find(u8, list[0].body, "# doc for foo") != null);
+    try testing.expectEqualStrings("bar", list[1].name);
+    try testing.expectEqualStrings("bar() {\n  echo y\n}\n", list[1].body);
+}
+
+test "the closure keeps only what the roots reach" {
+    const gpa = testing.allocator;
+    const text = "a() {\n  b\n}\nb() {\n  echo b\n}\nc() {\n  echo c\n}\n";
+    const list = try functions(gpa, text);
+    defer gpa.free(list);
+    const out = try emitClosure(gpa, text, list, &.{"a"});
+    defer gpa.free(out);
+    try testing.expectEqualStrings("a() {\n  b\n}\nb() {\n  echo b\n}\n", out);
 }
 
 test "dynamic code and file readers force a full load" {

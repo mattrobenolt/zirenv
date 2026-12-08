@@ -9,10 +9,11 @@ and only runs when the answer is yes. An activation is one `bash` child instead
 of six processes, because the stdlib is embedded and the environment comes back
 through `export -p` rather than a JSON round trip.
 
-Drop-in for the commands a zsh or bash user actually invokes: `hook`, `export`,
-`allow`, `deny`, `status` (including `--json`), `reload`, `prune`, `edit`,
-`exec`, `stdlib`, `version`, `log`, `dump`, `show_dump`, `apply_dump`,
-`dotenv`, `fetchurl`, `watch`, `check-required`.
+Drop-in for the commands a zsh or bash user actually invokes: `hook`, `export`
+(including `json`), `allow`, `deny`, `status` (including `--json`), `reload`,
+`prune`, `edit`, `exec`, `stdlib`, `version`, `log`, `dump`, `show_dump`,
+`apply_dump`, `dotenv`, `fetchurl`, `watch`, `watch-list`, `watch-print`,
+`current`, `check-required`.
 
 ## Numbers
 

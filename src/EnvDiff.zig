@@ -159,6 +159,7 @@ const ignored_table = std.StaticStringMap(void).initComptime(.{
     .{ "DIRENV_BASH", {} },
     .{ "DIRENV_IN_ENVRC", {} },
     .{ "DIRENV_EXPORT_FILE", {} },
+    .{ "DIRENV_SKIP_LIBS", {} },
     .{ "DIRENV_LOG_FORMAT", {} },
     .{ "DIRENV_LOG_FILTER", {} },
     .{ "COMP_WORDBREAKS", {} },

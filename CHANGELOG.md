@@ -12,6 +12,9 @@
 - The stdlib and `lib/*.sh` load only when the rc names something they define:
   a plain activation went from 7.5 ms to 3.2 ms.
 - `bench/bench.sh` compares both tools with hyperfine.
+- `show_dump` prints a watch list the way nix-direnv reads it, so `use flake`
+  invalidates its cached profile when a watched file changes.
+- `current`, `watch-list`, `watch-print`, and `export json`.
 - On a real `use flake` repo the activated environment matches direnv's, and
   activation is about 1.8x faster.
 - `version` reports 2.38.2 for compatibility; `version --build` reports this

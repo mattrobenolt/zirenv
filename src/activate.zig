@@ -46,7 +46,9 @@ pub fn run(
         else => std.log.debug("remove dump: {s}", .{@errorName(err)}),
     };
 
-    const script = try buildScript(gpa, config, rc_path, rc_contents);
+    const libs = readLibs(gpa, io, config) catch &.{};
+    const skip_libs = try shouldSkipLibs(gpa, rc_contents, libs);
+    const script = try buildScript(gpa, config, rc_path, rc_contents, libs, skip_libs);
     var child_env = try previous.clone(gpa);
     child_env.put(marker, "1") catch return error.OutOfMemory;
     child_env.put("DIRENV_BASH", config.bash_path) catch return error.OutOfMemory;
@@ -55,7 +57,7 @@ pub fn run(
         child_env.put("DIRENV_LOG_FILTER", filter) catch return error.OutOfMemory;
     }
     child_env.put("DIRENV_EXPORT_FILE", dump_path) catch return error.OutOfMemory;
-    if (try skipLibs(gpa, io, config, rc_contents)) {
+    if (skip_libs) {
         child_env.put("DIRENV_SKIP_LIBS", "1") catch return error.OutOfMemory;
     }
 
@@ -95,28 +97,42 @@ fn buildScript(
     config: *const Config,
     rc_path: []const u8,
     rc_contents: []const u8,
+    libs: []const []const u8,
+    skip_libs: bool,
 ) ![]const u8 {
     const is_dotenv = std.mem.eql(u8, Io.Dir.path.basename(rc_path), ".env");
     const prelude = if (config.strict_env) "set -euo pipefail\n" else "";
-    if (!is_dotenv and !try needsStdlib(gpa, rc_contents)) {
-        return gpa.print("{s}{s}", .{ prelude, bootstrap_script });
+
+    var body: []const u8 = stdlib_source;
+    var subset: ?[]const u8 = null;
+    if (!is_dotenv and !scan.needsEverything(rc_contents)) {
+        const selected = try stdlibSubset(gpa, rc_contents, libs, skip_libs);
+        if (selected) |text| {
+            subset = text;
+            body = text;
+        } else {
+            // Nothing the stdlib defines is reachable, so the bootstrap is
+            // smaller than the smallest useful subset.
+            return gpa.print("{s}{s}", .{ prelude, bootstrap_script });
+        }
     }
+    defer if (subset) |text| gpa.free(text);
 
     // The stdlib is spliced in, not fetched by `eval "$(...)"`: one parse, one
     // process. The path inside it is escaped once, here.
     const escaped_self = try shell.escape(gpa, config.self_path);
     defer gpa.free(escaped_self);
-    const stdlib = try std.mem.replaceOwned(
+    const rendered = try std.mem.replaceOwned(
         u8,
         gpa,
-        stdlib_source,
+        body,
         "__DIRENV_SELF__",
         escaped_self,
     );
-    defer gpa.free(stdlib);
+    defer gpa.free(rendered);
     const function_name = if (is_dotenv) "dotenv" else "source_env";
 
-    return gpa.print("{s}{s}\n__main__ {s} \"$1\"\n", .{ prelude, stdlib, function_name });
+    return gpa.print("{s}{s}\n__main__ {s} \"$1\"\n", .{ prelude, rendered, function_name });
 }
 
 const bootstrap_script =
@@ -132,37 +148,83 @@ const bootstrap_script =
     \\
 ;
 
-/// Reads the rc and answers whether any name the stdlib defines appears in it.
-fn needsStdlib(gpa: Allocator, rc_contents: []const u8) Allocator.Error!bool {
-    if (scan.needsEverything(rc_contents)) return true;
-    const names = try scan.functionNames(gpa, stdlib_source);
-    defer gpa.free(names);
-    return scan.mentionsAny(rc_contents, names);
+/// The stdlib reduced to the functions this rc can reach, or null when nothing
+/// it defines is reachable and the bootstrap is smaller still.
+fn stdlibSubset(
+    gpa: Allocator,
+    rc_contents: []const u8,
+    libs: []const []const u8,
+    skip_libs: bool,
+) Allocator.Error!?[]const u8 {
+    const list = try scan.functions(gpa, stdlib_source);
+    defer gpa.free(list);
+
+    var roots: std.ArrayList([]const u8) = .empty;
+    defer roots.deinit(gpa);
+    for (list) |function| {
+        if (scan.mentions(rc_contents, function.name)) try roots.append(gpa, function.name);
+    }
+    if (roots.items.len == 0 and skip_libs) return null;
+    try roots.append(gpa, "__main__");
+    try roots.append(gpa, "source_env");
+    if (!skip_libs) try appendLibNames(gpa, &roots, list, libs);
+
+    const text = try scan.emitClosure(gpa, stdlib_source, list, roots.items);
+    return text;
 }
 
-/// The same question for the user's own libraries, which live beside the
-/// config. A missing directory answers "no libraries to skip".
-fn skipLibs(
+/// Every name the stdlib defines that appears anywhere in a library that is
+/// about to be sourced. One word pass over the library, then a lookup per name.
+fn appendLibNames(
     gpa: Allocator,
-    io: Io,
-    config: *const Config,
-    rc_contents: []const u8,
-) Allocator.Error!bool {
-    if (scan.needsEverything(rc_contents)) return false;
+    roots: *std.ArrayList([]const u8),
+    list: []const scan.Function,
+    libs: []const []const u8,
+) Allocator.Error!void {
+    var words: scan.StringSet = .empty;
+    defer words.deinit(gpa);
+    for (libs) |lib| {
+        var one = try scan.wordSet(gpa, lib);
+        defer one.deinit(gpa);
+        var iterator = one.keyIterator();
+        while (iterator.next()) |word| {
+            try words.put(gpa, word.*, {});
+        }
+    }
+    for (list) |function| {
+        if (words.contains(function.name)) try roots.append(gpa, function.name);
+    }
+}
 
+fn readLibs(gpa: Allocator, io: Io, config: *const Config) Allocator.Error![]const []const u8 {
+    var libs: std.ArrayList([]const u8) = .empty;
     const lib_dir = try Io.Dir.path.join(gpa, &.{ config.conf_dir, "lib" });
-    var dir = Io.Dir.cwd().openDir(io, lib_dir, .{ .iterate = true }) catch return true;
+    var dir = Io.Dir.cwd().openDir(io, lib_dir, .{ .iterate = true }) catch
+        return libs.toOwnedSlice(gpa);
     defer dir.close(io);
 
-    var names: std.ArrayList([]const u8) = .empty;
     var iterator = dir.iterate();
-    while (iterator.next(io) catch return false) |entry| {
+    while (iterator.next(io) catch return libs.toOwnedSlice(gpa)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".sh")) continue;
         const path = try Io.Dir.path.join(gpa, &.{ lib_dir, entry.name });
-        const lib = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch continue;
-        try names.appendSlice(gpa, try scan.functionNames(gpa, lib));
+        const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch continue;
+        try libs.append(gpa, text);
     }
-    return !scan.mentionsAny(rc_contents, names.items);
+    return libs.toOwnedSlice(gpa);
+}
+
+fn shouldSkipLibs(
+    gpa: Allocator,
+    rc_contents: []const u8,
+    libs: []const []const u8,
+) Allocator.Error!bool {
+    if (scan.needsEverything(rc_contents)) return false;
+    for (libs) |lib| {
+        const names = try scan.functionNames(gpa, lib);
+        defer gpa.free(names);
+        if (scan.mentionsAny(rc_contents, names)) return false;
+    }
+    return true;
 }
 
 /// A dump file keeps a background process that inherits fd 3 from blocking the
@@ -194,14 +256,19 @@ test "a .env file always gets the full stdlib" {
     const allocator = arena.allocator();
     var env: Env = .init(allocator);
     var config: Config = try testConfig(allocator, testing.io, &env);
-    const script = try buildScript(allocator, &config, "/repo/.env", "A=1\n");
+    const script = try buildScript(allocator, &config, "/repo/.env", "A=1\n", &.{}, true);
     try testing.expect(std.mem.endsWith(u8, script, "__main__ dotenv \"$1\"\n"));
 }
 
-test "an rc that calls a stdlib function gets the full stdlib" {
+test "an rc that calls a stdlib function gets only what it reaches" {
     const script = try scriptFor("PATH_add bin\n", false);
     defer testing.allocator.free(script);
     try testing.expect(std.mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
+    try testing.expect(std.mem.find(u8, script, "PATH_add() {") != null);
+    try testing.expect(std.mem.find(u8, script, "expand_path() {") != null);
+    // 45.8 KB is the whole library; this rc reaches a twelfth of it.
+    try testing.expect(script.len < 12000);
+    try testing.expect(std.mem.find(u8, script, "use_flake") == null);
 }
 
 test "an rc that reads another file gets the full stdlib" {
@@ -218,7 +285,7 @@ fn scriptFor(rc_contents: []const u8, strict_env: bool) ![]const u8 {
     var env: Env = .init(gpa);
     var config: Config = try testConfig(gpa, testing.io, &env);
     config.strict_env = strict_env;
-    const script = try buildScript(gpa, &config, "/repo/.envrc", rc_contents);
+    const script = try buildScript(gpa, &config, "/repo/.envrc", rc_contents, &.{}, true);
     return testing.allocator.dupe(u8, script);
 }
 

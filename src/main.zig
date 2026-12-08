@@ -98,6 +98,9 @@ fn run(
     if (std.mem.eql(u8, name, "dotenv")) return cmdDotenv(gpa, io, env, rest, out);
     if (std.mem.eql(u8, name, "watch")) return cmdWatch(gpa, env, rest, out);
     if (std.mem.eql(u8, name, "watch-dir")) return cmdWatch(gpa, env, rest, out);
+    if (std.mem.eql(u8, name, "watch-list")) return cmdWatchList(gpa, io, env, rest, out);
+    if (std.mem.eql(u8, name, "watch-print")) return cmdWatchPrint(gpa, env, rest, out);
+    if (std.mem.eql(u8, name, "current")) return cmdCurrent(gpa, io, env, rest);
     if (std.mem.eql(u8, name, "check-required"))
         return cmdCheckRequired(gpa, io, &config, rest, out);
     if (std.mem.eql(u8, name, "fetchurl")) return cmdFetchurl(gpa, io, &config, rest, out);
@@ -119,7 +122,9 @@ fn cmdExport(
     out: *Writer,
 ) !void {
     const target = if (args.len > 0) args[0] else "";
-    const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
+    // `export json` is not a shell, but editors and other tools read it.
+    const as_json = std.mem.eql(u8, target, "json");
+    const kind = if (as_json) shell.Kind.bash else shell.Kind.detect(target) orelse return error.UnknownShell;
     if (env.get("DIRENV_DISABLE")) |value| {
         if (isTrue(value)) return;
     }
@@ -145,6 +150,7 @@ fn cmdExport(
         try unload(gpa, io, config, previous);
 
     const diff = try EnvDiff.build(gpa, env.*, new_env);
+    if (as_json) return writeJsonExport(gpa, out, &diff);
     try shell.writeExport(out, gpa, kind, &diff);
 }
 
@@ -196,6 +202,42 @@ fn loadRc(
 
     try recordContext(gpa, io, config, &new_env, rc.path, previous);
     return new_env;
+}
+
+/// The diff as a JSON object, the way `direnv export json` prints it: a value
+/// for every variable to set, and `null` for every variable to unset.
+fn writeJsonExport(gpa: Allocator, out: *Writer, diff: *const EnvDiff) !void {
+    const names = try gpa.alloc([]const u8, diff.next.count() + diff.prev.count());
+    defer gpa.free(names);
+    var count: usize = 0;
+    for (diff.next.keys()) |key| {
+        names[count] = key;
+        count += 1;
+    }
+    for (diff.prev.keys()) |key| {
+        if (diff.next.get(key) == null) {
+            names[count] = key;
+            count += 1;
+        }
+    }
+    std.mem.sort([]const u8, names[0..count], {}, sortedLessThan);
+
+    try out.writeAll("{\n");
+    for (names[0..count], 0..) |key, index| {
+        try out.writeAll("  \"");
+        try writeJsonString(out, key);
+        try out.writeAll("\": ");
+        if (diff.next.get(key)) |value| {
+            try out.writeByte('"');
+            try writeJsonString(out, value);
+            try out.writeByte('"');
+        } else {
+            try out.writeAll("null");
+        }
+        if (index + 1 != count) try out.writeByte(',');
+        try out.writeByte('\n');
+    }
+    try out.writeAll("}\n");
 }
 
 /// A blocked rc still records where it looked, so the prompt does not ask
@@ -455,19 +497,102 @@ fn cmdApplyDump(
 }
 
 fn cmdShowDump(gpa: Allocator, io: Io, args: []const []const u8, out: *Writer) !void {
-    _ = io;
     if (args.len < 1) return error.InvalidArguments;
-    const diff = EnvDiff.deserialize(gpa, args[0]) catch return error.InvalidArguments;
-    try out.writeAll("# previous\n");
-    for (diff.prev.keys(), diff.prev.values()) |key, value| {
-        try out.print("export {s}={s}\n", .{ key, value });
-    }
-    try out.writeAll("# next\n");
-    for (diff.next.keys()) |key| {
-        try out.print("{s}", .{key});
-        if (diff.prev.get(key) == null) try out.writeAll(" (added)");
+    const input = args[0];
+
+    if (EnvDiff.deserialize(gpa, input)) |diff| {
+        try out.writeAll("# previous\n");
+        for (diff.prev.keys(), diff.prev.values()) |key, value| {
+            try out.print("export {s}={s}\n", .{ key, value });
+        }
+        try out.writeAll("# next\n");
+        for (diff.next.keys()) |key| {
+            try out.print("{s}", .{key});
+            if (diff.prev.get(key) == null) try out.writeAll(" (added)");
+            try out.writeByte('\n');
+        }
+        return;
+    } else |_| {}
+
+    // Not a diff, so it is a watch list. nix-direnv reads this output and
+    // matches `"path": "..."` at the end of a line, which is the shape
+    // direnv's own JSON gives it. Key order is alphabetical because Go sorts
+    // map keys, and that is why `path` comes last.
+    const entries = try watch.parse(gpa, input);
+    try out.writeAll("[\n");
+    for (entries, 0..) |entry, index| {
+        const stat: ?Io.File.Stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch null;
+        const modtime = if (stat) |found|
+            @divTrunc(found.mtime.nanoseconds, std.time.ns_per_s)
+        else
+            0;
+        try out.writeAll("  {\n    \"exists\": ");
+        try out.writeAll(if (entry.existed) "true" else "false");
+        try out.print(",\n    \"modtime\": {d},\n    \"path\": \"", .{modtime});
+        try writeJsonString(out, entry.path);
+        try out.writeAll("\"\n  }");
+        if (index + 1 != entries.len) try out.writeByte(',');
         try out.writeByte('\n');
     }
+    try out.writeAll("]\n");
+}
+
+/// `watch-print [--null]` lists what is watched, for tools that want to look
+/// at the same set the hook does.
+fn cmdWatchPrint(gpa: Allocator, env: *Env, args: []const []const u8, out: *Writer) !void {
+    const separator: u8 = if (args.len > 0 and std.mem.eql(u8, args[0], "--null")) 0 else '\n';
+    const entries = try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", ""));
+    for (entries) |entry| {
+        try out.writeAll(entry.path);
+        try out.writeByte(separator);
+    }
+}
+
+/// `watch-list [shell]` reads `<mtime> <path>` lines on stdin, the way a
+/// tool that stats files itself would, and folds them into `DIRENV_WATCHES`.
+/// The mtime is ignored: staleness here is decided against the stamp file.
+fn cmdWatchList(gpa: Allocator, io: Io, env: *Env, args: []const []const u8, out: *Writer) !void {
+    const kind = shell.Kind.detect(if (args.len > 0) args[0] else "bash") orelse
+        return error.UnknownShell;
+    var buffer: [8192]u8 = undefined;
+    var reader = Io.File.stdin().reader(io, &buffer);
+    const text = reader.interface.allocRemaining(gpa, .limited(16 << 20)) catch "";
+
+    var entries: std.ArrayList(watch.Entry) = .empty;
+    defer entries.deinit(gpa);
+    try entries.appendSlice(gpa, try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", "")));
+
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const space = std.mem.findScalar(u8, line, ' ') orelse continue;
+        const path = std.mem.trim(u8, line[space + 1 ..], " \t\r");
+        if (path.len == 0) continue;
+        try entries.append(gpa, .{ .path = path, .existed = true });
+    }
+
+    const rendered = try watch.render(gpa, entries.items);
+    const escaped = try shell.escape(gpa, rendered);
+    _ = kind;
+    try out.print("export DIRENV_WATCHES={s};", .{escaped});
+}
+
+/// `current <path>` exits 0 when the file has not changed since the last
+/// activation, and 1 when it has. It is what `show_dump` is to the debugger.
+fn cmdCurrent(gpa: Allocator, io: Io, env: *Env, args: []const []const u8) !void {
+    if (args.len < 1) return error.InvalidArguments;
+    const stamp_path = env.get("DIRENV_STAMP") orelse std.process.exit(1);
+    const stamp = watch.stampTime(io, stamp_path) orelse std.process.exit(1);
+
+    const entries = try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", ""));
+    for (entries) |entry| {
+        if (!std.mem.eql(u8, entry.path, args[0])) continue;
+        const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch std.process.exit(1);
+        if (stat.mtime.nanoseconds > stamp.nanoseconds) std.process.exit(1);
+        return;
+    }
+    // A path that is not watched cannot be current.
+    std.process.exit(1);
 }
 
 /// `watch <shell> <path>...` records paths in the same variable the stdlib
