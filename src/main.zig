@@ -65,6 +65,12 @@ fn spelling(token: []const u8) []const u8 {
     if (std.mem.eql(u8, token, "-json")) return "--json";
     if (std.mem.eql(u8, token, "-status")) return "--status";
     if (std.mem.eql(u8, token, "-error")) return "--error";
+    // direnv strips a leading dash from the shell name, because `$0` is
+    // `-zsh` in a login shell. The cursor would read `-zsh` as three short
+    // flags and reject it before the command sees the name.
+    if (token.len > 1 and token[0] == '-' and shell.Kind.detect(token) != null) {
+        return token[1..];
+    }
     return token;
 }
 

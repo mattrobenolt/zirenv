@@ -146,5 +146,32 @@ else
   failures=$((failures + 1))
 fi
 
+# 9. Option spellings. direnv accepts three long flags with a single dash, and
+#    strips a leading dash from the shell name because `$0` is `-zsh` in a
+#    login shell. A parser that classifies tokens before the command reads
+#    them gets both wrong, so compare what each binary accepts.
+forms=(
+  "status -json"
+  "status --json"
+  "log -status message"
+  "log --error message"
+  "watch-print --null"
+  "hook -zsh"
+  "export -zsh"
+  "version"
+  "--version"
+)
+for form in "${forms[@]}"; do
+  read -r -a argv <<<"$form"
+  ( cd "$root/plain" && clean "$theirs" "${argv[@]}" >/dev/null 2>&1 ); a=$?
+  ( cd "$root/plain" && clean "$ours" "${argv[@]}" >/dev/null 2>&1 ); b=$?
+  if [[ $a != "$b" ]]; then
+    printf 'FAIL cli %s: direnv=%d zirenv=%d\n' "$form" "$a" "$b"
+    failures=$((failures + 1))
+  else
+    printf 'ok   cli %s\n' "$form"
+  fi
+done
+
 printf '\n%d failure(s)\n' "$failures"
 exit $((failures > 0))
