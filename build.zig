@@ -13,6 +13,9 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        // A release binary carries no DWARF: nobody debugs the shipped copy,
+        // and it halves the file.
+        .strip = optimize != .debug,
         .imports = &.{
             .{ .name = "toml", .module = toml.module("toml") },
         },

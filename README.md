@@ -21,18 +21,20 @@ direnv 2.38.2, on the same `.envrc`:
 
 | operation | direnv | zirenv | |
 | --- | --- | --- | --- |
-| process floor, nothing to do | 1.50 ms | 0.27 ms | 5.6x |
-| activation, one-line `.envrc` | 13.7 ms | 1.7 ms | 8.1x |
-| activation, `PATH_add` | 14.7 ms | 6.5 ms | 2.3x |
-| activation, real `use flake` repo | 55 ms | 28 ms | 2.0x |
-| `export` when it does run, nothing changed | 1.69 ms | 0.60 ms | 2.8x |
-| prompt, nothing changed | 1.69 ms | 0.013 ms | 126x |
+| process floor, nothing to do | 1.5 ms | 0.4 ms | 3.5x |
+| activation, one-line `.envrc` | 16.0 ms | 2.6 ms | 6.0x |
+| activation, `PATH_add` | 17.6 ms | 8.0 ms | 2.2x |
+| activation, real `use flake` repo | 55.1 ms | 28.1 ms | 2.0x |
+| `export` when it does run, nothing changed | 1.7 ms | 0.5 ms | 3.8x |
+| prompt, nothing changed | 1.68 ms | 0.0136 ms | 124x |
+| peak RSS, one activation | 9.5 MiB | 4.8 MiB | |
 | processes per activation | 6 | 2 | |
 
-The activation rows run under `env -i`, so the only variables are the fixture's
-and the numbers are smaller than they are in a real session, where the
-environment is large enough to make every `fork` copy it. Both tools are
-measured the same way.
+Hyperfine measured every row except the prompt, which is a shell function, not
+a process. The fixture cases run with your environment and a temporary
+`direnv.toml` shared by both tools; the flake case uses your real config,
+because that is where nix-direnv's `lib/*.sh` lives. hyperfine writes the JSON
+and Markdown it produced to `bench/results/`.
 
 On the flake repo (96 variables after activation) the resulting environment is
 byte-identical to direnv's, checked by diffing the two exports.
@@ -43,11 +45,15 @@ Reproduce it:
 just bench --flake ~/code/cpuid-zig   # or any repo that runs `use flake`
 ```
 
-The harness uses hyperfine where one process is the unit of work, and a shell
-loop where the unit is a function call, because the prompt cannot be measured
-as a single `exec`. Run it on each machine: `fork` costs an order of magnitude
-more on Linux than on macOS, so the ratios are not portable even though the
-design is.
+Hyperfine owns each comparison: both binaries are commands in one run, so the
+table, the statistics, and the `Nx faster` line are hyperfine's, not a script's.
+The prompt is the exception, because zirenv's hook is a shell function and
+direnv's is a fork; `bench/prompt.zsh` times both with the shell's clock and
+labels the result for what it is.
+
+Run it on each machine. `fork` and process startup cost far more here than on
+macOS, so the absolute numbers and some of the ratios move, even though the
+design does not.
 
 The prompt row is the one that matters. It runs on every Enter, and it is now
 two `stat` calls in the shell instead of a Go binary.

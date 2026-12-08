@@ -1,153 +1,116 @@
 #!/usr/bin/env bash
-# Compares zirenv against direnv.
+# Compare zirenv against direnv.
 #
-#   bench/bench.sh [--flake DIR] [--runs N]
+#   bench/bench.sh [--flake DIR] [--runs N] [--warmup N]
 #
-# `--flake` points at a repo whose `.envrc` calls `use flake`. That row runs
-# with the caller's environment, because nix has to be findable; the synthetic
-# rows run under `env -i` so the only variables are the ones the fixture sets.
+# Every case is one hyperfine run with both binaries as commands, named
+# "<case> / direnv" and "<case> / zirenv", so hyperfine owns the labels, the
+# comparison, the statistics, and the exports. direnv is always the first
+# command, so its result reads "N times faster than direnv".
 #
-# All timings are milliseconds per operation, lower is better.
+# The fixture cases give each binary its own direnv.toml, with the same
+# settings, through DIRENV_CONFIG. The flake case keeps the caller's config,
+# because that is where nix-direnv's lib/*.sh lives and `use flake` needs it.
+#
+# The prompt is not a process, so it cannot be a hyperfine command: zirenv's
+# hook answers from the shell with `[[ -nt ]]` and direnv's forks its export.
+# bench/prompt.zsh times both with the shell's clock and prints one line each.
 
 set -euo pipefail
 
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ours=${ZIRENV:-$here/zig-out/bin/zirenv}
 theirs=${DIRENV:-$(command -v direnv)}
 flake=""
-runs=50
+runs=${RUNS:-50}
+warmup=${WARMUP:-5}
 
 while [[ $# -gt 0 ]]; do
   case $1 in
     --flake) flake=$2; shift 2 ;;
     --runs) runs=$2; shift 2 ;;
+    --warmup) warmup=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-[[ -x $ours ]] || { echo "build first: zig build -Doptimize=fast" >&2; exit 2; }
-[[ -x $theirs ]] || { echo "direnv not found; set DIRENV=/path/to/direnv" >&2; exit 2; }
-hyperfine_bin=$(command -v hyperfine) || { echo "hyperfine not found" >&2; exit 2; }
+hyperfine=$(command -v hyperfine)
 
-root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
-base_path=/run/current-system/sw/bin:/usr/bin:/bin
-dirs_gone=(DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_FILE DIRENV_STAMP)
+# This script is usually started from a shell direnv already activated. That
+# state would leak into both commands and hide the work being measured.
+unset DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_FILE DIRENV_STAMP
 unset_args=()
-for name in "${dirs_gone[@]}"; do unset_args+=(-u "$name"); done
+for name in DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_FILE DIRENV_STAMP; do
+  unset_args+=(-u "$name")
+done
 
-mkdir -p "$root/home/.config/direnv"
-# Whitelist everything so both tools take the same code path: this measures
-# work done, not the verdict of the allow check.
-printf '[whitelist]\nprefix = ["/"]\n' >"$root/home/.config/direnv/direnv.toml"
-clean_env=(env -i HOME="$root/home" PATH="$base_path" TERM=dumb)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+results=$here/bench/results
+mkdir -p "$results"
 
-printf '%-30s %11s %11s %8s\n' "operation" "direnv" "zirenv" "ratio"
-printf '%-30s %11s %11s %8s\n' "------------------------------" "----------" "----------" "--------"
+mkdir -p "$work/plain" "$work/path"
+printf 'export FOO=bar\n' >"$work/plain/.envrc"
+printf 'PATH_add bin\nexport OTHER=1\n' >"$work/path/.envrc"
 
-row() {
-  local label=$1 a=$2 b=$3 ratio
-  if [[ -z $a || -z $b ]]; then
-    printf '%-30s %11s %11s %8s\n' "$label" "${a:-n/a}" "${b:-n/a}" "-"
-    return
-  fi
-  ratio=$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.1fx", a / b }')
-  printf '%-30s %9.2f ms %9.2f ms %8s\n' "$label" "$a" "$b" "$ratio"
+# The same settings for both binaries, so the fixture cases measure the tools
+# and not a difference in configuration.
+for impl in direnv zirenv; do
+  mkdir -p "$work/config-$impl"
+  cat >"$work/config-$impl/direnv.toml" <<EOF
+[global]
+bash_path = "$(command -v bash)"
+hide_env_diff = true
+log_filter = "^\$"
+strict_env = true
+
+[whitelist]
+prefix = ["/"]
+EOF
+done
+
+# run_case <label> <dir> <direnv env> <zirenv env> <command>
+run_case() {
+  local label=$1 dir=$2 direnv_env=$3 zirenv_env=$4 command=$5
+  ( cd "$dir" && "$hyperfine" -N -w "$warmup" -r "$runs" \
+      --export-json "$results/$label.json" \
+      --export-markdown "$results/$label.md" \
+      --env "$direnv_env" -n "$label / direnv" "$theirs $command" \
+      --env "$zirenv_env" -n "$label / zirenv" "$ours $command" )
 }
 
-# hyperfine 2.0 prints "  Wall Time   350.5 µs ± ..."; older prints
-# "  Time (mean ± σ):  12.3 ms". Normalize both to milliseconds.
-millis() {
-  awk '
-    /Wall Time/ {
-      value = $3; unit = $4;
-      if (unit == "µs") value /= 1000;
-      else if (unit == "s") value *= 1000;
-      print value; exit
-    }
-    /Time \(mean/ {
-      split($0, parts, "[:±]");
-      split(parts[2], value);
-      if (index($0, " µs") > 0) value[1] /= 1000;
-      else if (index($0, " s ") > 0) value[1] *= 1000;
-      print value[1]; exit
-    }'
-}
+printf 'direnv    %s\nzirenv    %s\nhyperfine %s\nhost      %s %s\n\n' \
+  "$("$theirs" --version)" "$("$ours" version)" "$("$hyperfine" --version)" \
+  "$(uname -s)" "$(uname -m)"
 
-hyperfine_of_clean() {
-  "${clean_env[@]}" "$hyperfine_bin" --shell=none --ignore-failure \
-    -w 10 -r "$runs" "$1" 2>/dev/null | millis
-}
-
-cold_clean() {
-  local label=$1 dir=$2
-  local a b
-  a=$(cd "$dir" && "${clean_env[@]}" "$hyperfine_bin" --shell=none --ignore-failure \
-    -w 5 -r "$runs" "$theirs export zsh" 2>/dev/null | millis)
-  b=$(cd "$dir" && "${clean_env[@]}" "$hyperfine_bin" --shell=none --ignore-failure \
-    -w 5 -r "$runs" "$ours export zsh" 2>/dev/null | millis)
-  row "$label" "$a" "$b"
-}
-
-cold_real() {
-  local label=$1 dir=$2
-  local a b
-  a=$(cd "$dir" && env "${unset_args[@]}" "$hyperfine_bin" --shell=none --ignore-failure \
-    -w 5 -r "$runs" "$theirs export zsh" 2>/dev/null | millis)
-  b=$(cd "$dir" && env "${unset_args[@]}" "$hyperfine_bin" --shell=none --ignore-failure \
-    -w 5 -r "$runs" "$ours export zsh" 2>/dev/null | millis)
-  row "$label" "$a" "$b"
-}
-
-row "process floor" \
-  "$(hyperfine_of_clean "$theirs version")" \
-  "$(hyperfine_of_clean "$ours version")"
-
-mkdir -p "$root/plain" "$root/path"
-printf 'export FOO=bar\n' >"$root/plain/.envrc"
-printf 'PATH_add bin\nexport OTHER=1\n' >"$root/path/.envrc"
-cold_clean "activation, plain rc" "$root/plain"
-cold_clean "activation, PATH_add" "$root/path"
+run_case version "$work/plain" "" "" version
+run_case plain "$work/plain" "DIRENV_CONFIG=$work/config-direnv" "DIRENV_CONFIG=$work/config-zirenv" "export zsh"
+run_case path_add "$work/path" "DIRENV_CONFIG=$work/config-direnv" "DIRENV_CONFIG=$work/config-zirenv" "export zsh"
 if [[ -n $flake ]]; then
-  cold_real "activation, use flake" "$flake"
+  run_case flake "$flake" "" "" "export zsh"
 fi
 
-# The warm path is a shell loop: the unit of work is one invocation from a
-# shell that already has the environment, which hyperfine cannot express.
-warm() {
-  local binary=$1
-  DIRENV_BIN=$binary zsh -f -c '
-    zmodload zsh/datetime
-    cd '"$root"'/plain
-    eval "$(env -u DIRENV_DIR -u DIRENV_DIFF -u DIRENV_WATCHES -u DIRENV_FILE -u DIRENV_STAMP \
-      "$DIRENV_BIN" export zsh 2>/dev/null)"
-    s=$EPOCHREALTIME
-    repeat 200 { "$DIRENV_BIN" export zsh >/dev/null 2>&1 }
-    e=$EPOCHREALTIME
-    printf "%s" $(( (e-s)*1000.0/200 ))'
+# The warm case needs the state a previous activation left behind, passed with
+# `--env` per command. The two binaries encode DIRENV_DIFF differently, so each
+# gets its own capture.
+capture() {
+  local binary=$1 config=$2
+  ( cd "$work/plain" && env "${unset_args[@]}" DIRENV_CONFIG="$config" zsh -f -c '
+      eval "$('"$binary"' export zsh 2>/dev/null)"
+      print -r -- "DIRENV_DIR=$DIRENV_DIR DIRENV_DIFF=$DIRENV_DIFF DIRENV_FILE=$DIRENV_FILE DIRENV_STAMP=$DIRENV_STAMP DIRENV_WATCHES=$DIRENV_WATCHES"'
+  )
 }
 
-# zirenv's guard, measured on its own. It answers with two stat calls.
-guard() {
-  local binary=$1
-  DIRENV_BIN=$binary zsh -f -c '
-    zmodload zsh/datetime
-    cd '"$root"'/plain
-    eval "$("$DIRENV_BIN" hook zsh)"
-    eval "$(env -u DIRENV_DIR -u DIRENV_DIFF -u DIRENV_WATCHES -u DIRENV_FILE -u DIRENV_STAMP \
-      "$DIRENV_BIN" export zsh 2>/dev/null)"
-    s=$EPOCHREALTIME
-    repeat 20000 { __direnv_stale }
-    e=$EPOCHREALTIME
-    printf "%s" $(( (e-s)*1000.0/20000 ))'
-}
+printf '\n'
+( cd "$work/plain" && "$hyperfine" -N -w "$warmup" -r "$runs" \
+    --export-json "$results/warm.json" --export-markdown "$results/warm.md" \
+    --env "DIRENV_CONFIG=$work/config-direnv $(capture "$theirs" "$work/config-direnv")" \
+    -n "warm / direnv" "$theirs export zsh" \
+    --env "DIRENV_CONFIG=$work/config-zirenv $(capture "$ours" "$work/config-zirenv")" \
+    -n "warm / zirenv" "$ours export zsh" )
 
-theirs_warm=$(warm "$theirs")
-ours_warm=$(warm "$ours")
-row "export, nothing changed" "$theirs_warm" "$ours_warm"
+printf '\nprompt (not a process; shell clock, not hyperfine)\n'
+zsh -f "$here/bench/prompt.zsh" "$theirs" direnv "$work/plain"
+zsh -f "$here/bench/prompt.zsh" "$ours" zirenv "$work/plain"
 
-# direnv's hook forks that export on every prompt, so the warm number is its
-# prompt cost. zirenv's prompt calls the guard instead.
-ours_guard=$(guard "$ours")
-row "prompt hook" "$theirs_warm" "$ours_guard"
-printf '\n%s\n' "prompt hook: direnv's column is its warm export, which its hook runs on every prompt."
+printf '\nexports: %s\n' "$results"
