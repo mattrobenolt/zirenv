@@ -1,0 +1,30 @@
+.{
+    .name = .zirenv,
+    .version = "0.1.0",
+    .fingerprint = 0x426b69c406a77883, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // TOML for `direnv.toml`. The only dependency: the binary needs to
+        // start fast, and there is no reason to carry anything else.
+        .toml = .{
+            .url = "https://baskingspot.dev/toml/v0.3.0.tar.gz",
+            .hash = "toml-0.3.0-rf4yky5yAQBseE4Qd5yNOoCKQkiwKe2VE2NUrJyFs7fL",
+        },
+        // Lazy: only this repo's own `zig build test` uses it.
+        .testingx = .{
+            .url = "https://baskingspot.dev/testingx/v0.6.0.tar.gz",
+            .hash = "testingx-0.6.0-ib95-yaGAwC1_nvSTOk8ktbCgVfBtDAVTCjNKgXRxBeo",
+            .lazy = true,
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "test",
+        "LICENSE",
+        "README.md",
+        "CHANGELOG.md",
+        "THIRD_PARTY.md",
+    },
+}

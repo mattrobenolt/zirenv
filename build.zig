@@ -1,0 +1,82 @@
+const std = @import("std");
+const assert = std.debug.assert;
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const version = getVersion(b);
+
+    const toml = b.dependency("toml", .{ .target = target, .optimize = optimize });
+
+    const exe_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "toml", .module = toml.module("toml") },
+        },
+    });
+
+    const options = b.addOptions();
+    options.addOption([]const u8, "version", version);
+    // The direnv release whose behaviour this implements. Tools probe it to
+    // decide whether `use flake` may call them at all.
+    options.addOption([]const u8, "compat_version", "2.38.2");
+    exe_mod.addOptions("build_options", options);
+
+    const exe = b.addExecutable(.{
+        .name = "zirenv",
+        .root_module = exe_mod,
+    });
+
+    b.installArtifact(exe);
+
+    const run_cmd = b.addRunArtifact(exe);
+    run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
+    const run_step = b.step("run", "Run the application");
+    run_step.dependOn(&run_cmd.step);
+
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "toml", .module = toml.module("toml") },
+        },
+    });
+    test_mod.addOptions("build_options", options);
+    const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;
+    const exe_tests = b.addTest(.{
+        .root_module = test_mod,
+        .test_runner = if (testingx_dep) |dep|
+            .{ .path = dep.path("src/runner.zig"), .mode = .simple }
+        else
+            null,
+    });
+    const run_tests = b.addRunArtifact(exe_tests);
+    run_tests.addPassthruArgs();
+    const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&run_tests.step);
+
+    const fmt_check = b.addFmt(.{
+        .paths = b.pathList(&.{ "src", "build.zig", "build.zig.zon" }),
+        .check = true,
+    });
+    test_step.dependOn(&fmt_check.step);
+}
+
+fn getVersion(b: *std.Build) []const u8 {
+    if (b.option([]const u8, "version", "The version to report")) |version| {
+        return version;
+    }
+    const git_describe = switch (b.runFallible(
+        &.{ "git", "describe", "--match", "v*.*.*", "--tags" },
+        .{ .stderr_behavior = .ignore },
+    )) {
+        .success => |stdout| stdout,
+        else => return "0.1.0",
+    };
+    return std.mem.trim(u8, git_describe, " \n\r");
+}

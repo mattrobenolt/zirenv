@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.1.0
+
+- First working replacement: `hook`, `export`, `allow`/`deny`, `status`,
+  `reload`, `prune`, `edit`, `exec`, `stdlib`, `version`, `log`, `dump`,
+  `show_dump`, `apply_dump`, `dotenv`, `watch`, `check-required`.
+- The prompt path answers from the shell with `stat`, not a process.
+- An activation runs one `bash` child and returns the environment through
+  `export -p`.
+- `status --json`, `require_allowed` approvals, and `fetchurl` over HTTPS.
+- The stdlib and `lib/*.sh` load only when the rc names something they define:
+  a plain activation went from 7.5 ms to 3.2 ms.
+- `bench/bench.sh` compares both tools with hyperfine.
+- On a real `use flake` repo the activated environment matches direnv's, and
+  activation is about 1.8x faster.
+- `version` reports 2.38.2 for compatibility; `version --build` reports this
+  project's version.

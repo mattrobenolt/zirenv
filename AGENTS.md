@@ -1,0 +1,56 @@
+# AGENTS.md
+
+## Zig
+
+Zig 0.17. Check an API against the pinned toolchain, never memory:
+
+```sh
+zig env                                   # .std_dir is the source for THIS zig
+```
+
+`std.fs` is gone; the filesystem is `std.Io.Dir` and `std.Io.File`, and every
+method takes `io`. `std.fs.path` still exists as `std.Io.Dir.path`. A cast takes
+one argument and takes the destination from context.
+
+## Layout
+
+- `src/main.zig` — dispatch and the commands. Control flow lives here.
+- `src/Config.zig` — directories, bash path, `direnv.toml`.
+- `src/Rc.zig` — finding, hashing, allowing an rc.
+- `src/EnvDiff.zig` — the value stored in `DIRENV_DIFF`.
+- `src/declare.zig` — parsing bash's `export -p`.
+- `src/dotenv.zig` — the `.env` format.
+- `src/watch.zig` — the stamp and the watch list the hook reads.
+- `src/shell.zig` — escaping and the two hooks.
+- `src/stdlib.sh` — the bash functions an `.envrc` can call. Patched from
+  direnv's, MIT, and embedded into the binary at build time.
+
+## Two rules that are load-bearing
+
+1. **The prompt path must not fork.** `_direnv_hook` returns from
+   `__direnv_stale` using shell builtins only. A change there is a performance
+   regression even if every test passes; measure with `just parity` and the
+   numbers in the README.
+2. **An activation is one child.** Do not add a subprocess to the rc path:
+   not for logging, not for watching, not for dumping the environment. The
+   stdlib functions that used to call the binary are shell builtins now, and
+   `test/parity.sh` exists to catch a behaviour change when you touch them.
+
+`DIRENV_STAMP`, `DIRENV_WATCHES`, `DIRENV_EXPORT_FILE`, `DIRENV_LOG_FORMAT`,
+and `DIRENV_LOG_FILTER` are internal. Everything except `DIRENV_EXPORT_FILE`
+may reach the user's shell; `DIRENV_EXPORT_FILE` is in the diff ignore list.
+
+## Verification
+
+- `zig build test` runs tests, `zig fmt --check`, and ziglint.
+- `just parity` compares the evaluated environment against the installed
+  direnv across eight fixtures. A change to escaping, diffing, or the stdlib
+  must keep it green.
+- `zig build --cache-poison=disallowed` must pass.
+
+## Style
+
+House style is the baskingspot `zig-017` skill, plus Tiger Style where they
+disagree: functions under 70 lines, explicit widths over `usize`, an enum over
+a bool, no hand-rolled container that `std` already ships, and comments that
+say why.

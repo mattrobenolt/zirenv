@@ -1,0 +1,44 @@
+# zirenv: the environment follows the directory, and the prompt pays nothing.
+
+# Run just --list for the recipes. AGENTS.md holds the working conventions.
+
+[private]
+default:
+    @just --list
+
+[doc("Unit tests. `zig build test` also runs zig fmt and ziglint. Arguments pass to the runner: `just test --filter=dotenv`")]
+[group("test")]
+test *ARGS:
+    zig build test --summary all -- {{ ARGS }}
+
+[doc("Unit tests in safe mode, where the optimizer cannot hide an overflow")]
+[group("test")]
+test-release-safe:
+    zig build test -Doptimize=safe --summary all
+
+[doc("Compare against direnv: `just bench`, or `just bench --flake ~/code/project`")]
+[group("test")]
+bench *ARGS:
+    zig build -Doptimize=fast
+    ./bench/bench.sh {{ ARGS }}
+
+[doc("Compare this build against the installed direnv, directory by directory")]
+[group("test")]
+parity *ARGS:
+    zig build -Doptimize=fast
+    ./test/parity.sh {{ ARGS }}
+
+[doc("The gate: tests in both modes, and parity")]
+[group("ci")]
+check: test test-release-safe parity
+
+[doc("Run this tree's binary. Arguments pass through: `just run hook zsh`")]
+[group("dev")]
+run *ARGS:
+    zig build run -- {{ ARGS }}
+
+[doc("Lint this tree with the ziglint on PATH")]
+[group("dev")]
+ziglint *ARGS:
+    ziglint {{ ARGS }}
+

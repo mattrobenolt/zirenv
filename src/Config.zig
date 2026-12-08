@@ -1,0 +1,242 @@
+//! The directories, the shell to run, and the `direnv.toml` knobs.
+//!
+//! Every field has a default that works with no configuration at all. The file
+//! only exists to change one of them, and a missing file is not an error.
+
+const std = @import("std");
+const toml = @import("toml");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Env = std.process.Environ.Map;
+
+const Config = @This();
+
+env: *const Env,
+work_dir: []const u8,
+conf_dir: []const u8,
+data_dir: []const u8,
+cache_dir: []const u8,
+self_path: []const u8,
+bash_path: []const u8,
+hide_env_diff: bool,
+disable_stdin: bool,
+strict_env: bool,
+load_dotenv: bool,
+log_format: []const u8,
+log_filter: ?[]const u8,
+log_color: bool,
+whitelist_prefix: []const []const u8,
+whitelist_exact: []const []const u8,
+
+const default_log_format = "direnv: %s";
+
+pub fn init(
+    gpa: Allocator,
+    io: Io,
+    env: *const Env,
+    self_path: []const u8,
+) (Allocator.Error || std.process.CurrentPathAllocError)!Config {
+    const work_dir = try std.process.currentPathAlloc(io, gpa);
+    const home = env.get("HOME") orelse "";
+    const conf_dir = try configDir(gpa, env, home);
+    const data_dir = try dataDir(gpa, env, home);
+    const cache_dir = try cacheDir(gpa, env, home);
+
+    var config: Config = .{
+        .env = env,
+        .work_dir = work_dir,
+        .conf_dir = conf_dir,
+        .data_dir = data_dir,
+        .cache_dir = cache_dir,
+        .self_path = self_path,
+        .bash_path = env.get("DIRENV_BASH") orelse "bash",
+        .hide_env_diff = false,
+        .disable_stdin = false,
+        .strict_env = false,
+        .load_dotenv = false,
+        .log_format = default_log_format,
+        .log_filter = null,
+        .log_color = !std.mem.eql(u8, env.get("TERM") orelse "", "dumb"),
+        .whitelist_prefix = &.{},
+        .whitelist_exact = &.{},
+    };
+    if (env.get("DIRENV_LOG_FORMAT")) |format| config.log_format = format;
+    try config.readToml(gpa, io, home);
+    return config;
+}
+
+pub fn allowDir(self: *const Config, gpa: Allocator) Allocator.Error![]const u8 {
+    return Io.Dir.path.join(gpa, &.{ self.data_dir, "allow" });
+}
+
+pub fn denyDir(self: *const Config, gpa: Allocator) Allocator.Error![]const u8 {
+    return Io.Dir.path.join(gpa, &.{ self.data_dir, "deny" });
+}
+
+/// Where `require_allowed` approvals live, one directory per rc path.
+pub fn allowedRequiredDir(self: *const Config, gpa: Allocator) Allocator.Error![]const u8 {
+    return Io.Dir.path.join(gpa, &.{ self.data_dir, "allowed-required" });
+}
+
+/// The value the rc context prints through `log_status`. direnv treats `-` as
+/// "silent", which is how `log_filter = "^$"` users configure it.
+pub fn effectiveLogFormat(self: *const Config) []const u8 {
+    return self.log_format;
+}
+
+fn readToml(self: *Config, gpa: Allocator, io: Io, home: []const u8) !void {
+    const primary = try Io.Dir.path.join(gpa, &.{ self.conf_dir, "direnv.toml" });
+    const source = blk: {
+        if (readFile(gpa, io, primary)) |text| break :blk text;
+        const fallback = try Io.Dir.path.join(gpa, &.{ self.conf_dir, "config.toml" });
+        break :blk readFile(gpa, io, fallback) orelse return;
+    };
+
+    var document = toml.parseFromSlice(gpa, source, .{}) catch return;
+    defer document.deinit();
+    const root = switch (document.root) {
+        .table => |table| table,
+        else => return,
+    };
+
+    // `[global]` and the older top-level spelling both write the same fields.
+    if (tableField(root.*, "global")) |global| {
+        if (global == .table) try self.applyGlobal(gpa, global.table.*, home);
+    }
+    try self.applyGlobal(gpa, root.*, home);
+    try self.applyWhitelist(gpa, root.*, home);
+}
+
+fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u8) !void {
+    _ = home;
+    if (stringField(table, "bash_path")) |value| self.bash_path = value;
+    if (boolField(table, "disable_stdin")) |value| self.disable_stdin = value;
+    if (boolField(table, "strict_env")) |value| self.strict_env = value;
+    if (boolField(table, "load_dotenv")) |value| self.load_dotenv = value;
+    if (boolField(table, "hide_env_diff")) |value| self.hide_env_diff = value;
+    if (self.env.get("DIRENV_LOG_FORMAT") == null) {
+        if (stringField(table, "log_format")) |value| {
+            self.log_format = if (std.mem.eql(u8, value, "-")) "" else value;
+        }
+    }
+    if (stringField(table, "log_filter")) |value| self.log_filter = value;
+    _ = gpa;
+}
+
+fn applyWhitelist(self: *Config, gpa: Allocator, root: toml.Table, home: []const u8) !void {
+    const whitelist = tableField(root, "whitelist") orelse return;
+    if (whitelist != .table) return;
+
+    if (arrayField(whitelist.table.*, "prefix")) |items| {
+        var prefixes: std.ArrayList([]const u8) = .empty;
+        for (items) |item| {
+            const text = switch (item) {
+                .string => |text| text,
+                else => continue,
+            };
+            try prefixes.append(gpa, try expandTilde(gpa, text, home));
+        }
+        self.whitelist_prefix = try prefixes.toOwnedSlice(gpa);
+    }
+
+    if (arrayField(whitelist.table.*, "exact")) |items| {
+        var paths: std.ArrayList([]const u8) = .empty;
+        for (items) |item| {
+            const text = switch (item) {
+                .string => |text| text,
+                else => continue,
+            };
+            const expanded = try expandTilde(gpa, text, home);
+            const with_rc = if (std.mem.endsWith(u8, expanded, "/.envrc") or
+                std.mem.endsWith(u8, expanded, "/.env"))
+                expanded
+            else
+                try Io.Dir.path.join(gpa, &.{ expanded, ".envrc" });
+            try paths.append(gpa, with_rc);
+        }
+        self.whitelist_exact = try paths.toOwnedSlice(gpa);
+    }
+}
+
+fn expandTilde(gpa: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
+    if (!std.mem.startsWith(u8, path, "~/")) return path;
+    return Io.Dir.path.join(gpa, &.{ home, path[2..] });
+}
+
+fn readFile(gpa: Allocator, io: Io, path: []const u8) ?[]u8 {
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch null;
+}
+
+fn tableField(table: toml.Table, key: []const u8) ?toml.Value {
+    return table.get(key);
+}
+
+fn stringField(table: toml.Table, key: []const u8) ?[]const u8 {
+    const value = table.get(key) orelse return null;
+    return switch (value) {
+        .string => |text| text,
+        else => null,
+    };
+}
+
+fn boolField(table: toml.Table, key: []const u8) ?bool {
+    const value = table.get(key) orelse return null;
+    return switch (value) {
+        .boolean => |flag| flag,
+        else => null,
+    };
+}
+
+fn arrayField(table: toml.Table, key: []const u8) ?[]toml.Value {
+    const value = table.get(key) orelse return null;
+    return switch (value) {
+        .array => |array| array.items.items,
+        else => null,
+    };
+}
+
+fn configDir(gpa: Allocator, env: *const Env, home: []const u8) Allocator.Error![]const u8 {
+    if (env.get("DIRENV_CONFIG")) |dir| return dir;
+    if (env.get("XDG_CONFIG_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
+    return Io.Dir.path.join(gpa, &.{ home, ".config", "direnv" });
+}
+
+fn dataDir(gpa: Allocator, env: *const Env, home: []const u8) Allocator.Error![]const u8 {
+    if (env.get("XDG_DATA_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
+    return Io.Dir.path.join(gpa, &.{ home, ".local", "share", "direnv" });
+}
+
+fn cacheDir(gpa: Allocator, env: *const Env, home: []const u8) Allocator.Error![]const u8 {
+    if (env.get("XDG_CACHE_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
+    return Io.Dir.path.join(gpa, &.{ home, ".cache", "direnv" });
+}
+
+const testing = std.testing;
+
+test "xdg directories follow the environment" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    var env: Env = .init(gpa);
+    defer env.deinit();
+    try env.put("HOME", "/home/tester");
+    try env.put("XDG_CONFIG_HOME", "/home/tester/.cfg");
+    const conf = try configDir(gpa, &env, "/home/tester");
+    const data = try dataDir(gpa, &env, "/home/tester");
+    const cache = try cacheDir(gpa, &env, "/home/tester");
+    try testing.expectEqualStrings("/home/tester/.cfg/direnv", conf);
+    try testing.expectEqualStrings("/home/tester/.local/share/direnv", data);
+    try testing.expectEqualStrings("/home/tester/.cache/direnv", cache);
+}
+
+test "DIRENV_CONFIG wins over xdg" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    var env: Env = .init(gpa);
+    defer env.deinit();
+    try env.put("HOME", "/home/tester");
+    try env.put("DIRENV_CONFIG", "/elsewhere");
+    try testing.expectEqualStrings("/elsewhere", try configDir(gpa, &env, "/home/tester"));
+}
