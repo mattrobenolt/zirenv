@@ -25,6 +25,11 @@ bench *ARGS:
     zig build -Doptimize=fast -p zig-out/fast
     ZIRENV=$PWD/zig-out/fast/bin/zirenv ./bench/bench.sh {{ ARGS }}
 
+[doc("Code-level benchmarks: the watch blob codec, std flate against baskingspot/compress")]
+[group("test")]
+bench-micro *ARGS:
+    zig build bench-code -- {{ ARGS }}
+
 [doc("Check the prompt hook's decisions in bash and zsh")]
 [group("test")]
 hook:

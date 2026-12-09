@@ -44,6 +44,16 @@ let
       url = "https://baskingspot.dev/cli/v0.4.0.tar.gz";
       hash = "sha256-Jeqkjx4W0eLDTiEx/mKn556R0HjJZK/TG9VRuj+63yU=";
     };
+    "compress-0.4.0-VxR1WnphPACdWf7g-MHTuia3HdkBRgnfD60TsKhyZXSR" = fetchzip {
+      name = "compress";
+      url = "https://baskingspot.dev/compress/v0.4.0.tar.gz";
+      hash = "sha256-7/1wfUQP4ezkcwOOSI5/PQVJLRzDIwt/DonjNn3uCh4=";
+    };
+    "fastmem-0.3.0-W3bwd9nfBgC-VueoXhq1ZfBrP56zjJSMSBuZCk3gq3WQ" = fetchzip {
+      name = "fastmem";
+      url = "https://baskingspot.dev/fastmem/v0.3.0.tar.gz";
+      hash = "sha256-ugjPIMf9g261/r0XKngi/dliz7tGMZBnP7KTHEC1ryk=";
+    };
     "stdx-0.7.0-CcWegjd2EwBXWoLyHcyJ4DDyeDccHhV4B6IDieleNaUw" = fetchzip {
       name = "stdx";
       url = "https://baskingspot.dev/stdx/v0.7.0.tar.gz";

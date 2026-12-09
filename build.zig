@@ -69,6 +69,21 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);
 
+    if (b.lazyImport(@This(), "testingx")) |testingx| {
+        const bench_dep = b.dependencyLazy("testingx", .{ .target = target }) catch unreachable;
+        const run_bench = testingx.addBench(b, .{
+            .module = bench_dep.module("testingx"),
+            .root_source_file = b.path("src/bench.zig"),
+            .imports = &.{
+                .{ .name = "compress", .module = compress.module("compress") },
+            },
+            .target = target,
+        });
+        run_bench.addPassthruArgs();
+        const bench_step = b.step("bench-code", "Run the code-level benchmarks");
+        bench_step.dependOn(&run_bench.step);
+    }
+
     const fmt_check = b.addFmt(.{
         .paths = b.pathList(&.{ "src", "build.zig", "build.zig.zon" }),
         .check = true,
