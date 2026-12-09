@@ -36,7 +36,7 @@ checksum:
 homebrew_casks:
   - name: zirenv
     homepage: https://github.com/mattrobenolt/zirenv
-    description: A direnv that costs nothing when nothing changed
+    description: direnv rewritten in Zig, for bash and zsh
     binaries:
       - zirenv
     repository:
