@@ -191,7 +191,7 @@ fn stdlibSubset(
     rc_contents: []const u8,
     libs: []const []const u8,
     skip_libs: bool,
-) Allocator.Error!Stdlib {
+) scan.ClosureError!Stdlib {
     const list = try scan.functions(gpa, stdlib_source);
     defer gpa.free(list);
 
@@ -205,7 +205,7 @@ fn stdlibSubset(
     try roots.append(gpa, "source_env");
     if (!skip_libs) try appendLibNames(gpa, &roots, list, libs);
 
-    if (try scan.closureEvals(gpa, list, roots.items)) return .full;
+    if (try scan.closureEvals(list, roots.items)) return .full;
     return .{ .subset = try scan.emitClosure(gpa, stdlib_source, list, roots.items) };
 }
 

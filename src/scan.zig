@@ -73,16 +73,22 @@ pub fn functions(gpa: Allocator, text: []const u8) Allocator.Error![]Function {
 /// The file with only the functions reachable from `roots`, plus every line
 /// that is not inside a function. Definitions stay in their original order, so
 /// the result reads like a smaller copy of the file.
+/// One bit per function in the file. The stdlib is 66 functions, so the set
+/// fits in a stack value; a heap allocation here would be the only reason the
+/// emitter needs an allocator at all.
+const marks_capacity = 256;
+const Marks = std.bit_set.Static(marks_capacity);
+
+pub const ClosureError = Allocator.Error || error{TooManyFunctions};
+
 pub fn emitClosure(
     gpa: Allocator,
     text: []const u8,
     list: []const Function,
     roots: []const []const u8,
-) Allocator.Error![]const u8 {
-    const marked = try gpa.alloc(bool, list.len);
-    defer gpa.free(marked);
-    @memset(marked, false);
-    try markReachable(gpa, list, roots, marked);
+) ClosureError![]const u8 {
+    var marked: Marks = .empty;
+    try markReachable(list, roots, &marked);
 
     var out: Writer.Allocating = .init(gpa);
     errdefer out.deinit();
@@ -90,7 +96,7 @@ pub fn emitClosure(
     for (list, 0..) |function, index| {
         // Everything between two definitions is top level and always kept.
         put(&out, text[copied..function.start]) catch return error.OutOfMemory;
-        if (marked[index]) {
+        if (marked.isSet(index)) {
             put(&out, function.body) catch return error.OutOfMemory;
         }
         copied = function.end;
@@ -102,24 +108,32 @@ pub fn emitClosure(
 /// Marks every function `roots` can reach, following the names each body
 /// mentions. Both the emitter and the `eval` check ask the same question.
 fn markReachable(
-    gpa: Allocator,
     list: []const Function,
     roots: []const []const u8,
-    marked: []bool,
-) Allocator.Error!void {
-    var pending: std.ArrayList(usize) = .empty;
-    defer pending.deinit(gpa);
+    marked: *Marks,
+) error{TooManyFunctions}!void {
+    if (list.len > marks_capacity) return error.TooManyFunctions;
+
+    // Marking on enqueue means a function is pushed at most once, so the
+    // stack is no larger than the file's function list and needs no allocator.
+    var pending: [marks_capacity]usize = undefined;
+    var pending_len: usize = 0;
     for (roots) |root| {
-        if (indexOf(list, root)) |index| try pending.append(gpa, index);
+        const index = indexOf(list, root) orelse continue;
+        if (marked.isSet(index)) continue;
+        marked.set(index);
+        pending[pending_len] = index;
+        pending_len += 1;
     }
-    while (pending.pop()) |index| {
-        if (marked[index]) continue;
-        marked[index] = true;
+    while (pending_len > 0) {
+        pending_len -= 1;
+        const index = pending[pending_len];
         for (list, 0..) |other, candidate| {
-            if (marked[candidate]) continue;
-            if (mentions(list[index].body, other.name)) {
-                try pending.append(gpa, candidate);
-            }
+            if (marked.isSet(candidate)) continue;
+            if (!mentions(list[index].body, other.name)) continue;
+            marked.set(candidate);
+            pending[pending_len] = candidate;
+            pending_len += 1;
         }
     }
 }
@@ -128,17 +142,14 @@ fn markReachable(
 /// see. The stdlib has wrappers that `eval` text the binary produced, and that
 /// text may call any function; the caller keeps the whole library then.
 pub fn closureEvals(
-    gpa: Allocator,
     list: []const Function,
     roots: []const []const u8,
-) Allocator.Error!bool {
-    const marked = try gpa.alloc(bool, list.len);
-    defer gpa.free(marked);
-    @memset(marked, false);
-    try markReachable(gpa, list, roots, marked);
+) error{TooManyFunctions}!bool {
+    var marked: Marks = .empty;
+    try markReachable(list, roots, &marked);
 
     for (list, 0..) |function, index| {
-        if (marked[index] and mentions(function.body, "eval")) return true;
+        if (marked.isSet(index) and mentions(function.body, "eval")) return true;
     }
     return false;
 }
@@ -334,4 +345,14 @@ test "use and layout are dynamic dispatch" {
     try testing.expect(needsEverything("use flake /repo\n"));
     try testing.expect(needsEverything("layout python\n"));
     try testing.expect(!needsEverything("use_flake /repo\n"));
+}
+
+test "a list past the mark capacity is an error, not a truncated closure" {
+    const gpa = testing.allocator;
+    const list = try gpa.alloc(Function, marks_capacity + 1);
+    defer gpa.free(list);
+    for (list) |*function| {
+        function.* = .{ .name = "f", .start = 0, .end = 0, .body = "" };
+    }
+    try testing.expectError(error.TooManyFunctions, closureEvals(list, &.{"f"}));
 }
