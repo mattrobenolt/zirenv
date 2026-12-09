@@ -12,7 +12,8 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Writer = std.Io.Writer;
 
 const testing = std.testing;
@@ -42,10 +43,10 @@ pub fn functions(gpa: Allocator, text: []const u8) Allocator.Error![]Function {
     // the file is mostly docs.
     var comment_start: ?usize = null;
     while (offset <= text.len) {
-        const line_end = std.mem.findScalarPos(u8, text, offset, '\n') orelse text.len;
+        const line_end = mem.findScalarPos(u8, text, offset, '\n') orelse text.len;
         const line = text[offset..line_end];
         if (open) |current| {
-            if (std.mem.eql(u8, line, "}")) {
+            if (mem.eql(u8, line, "}")) {
                 const stop: usize = @min(line_end + 1, text.len);
                 try found.append(gpa, .{
                     .name = current.name,
@@ -115,7 +116,7 @@ pub fn emitClosure(
 
 fn indexOf(list: []const Function, name: []const u8) ?usize {
     for (list, 0..) |function, index| {
-        if (std.mem.eql(u8, function.name, name)) return index;
+        if (mem.eql(u8, function.name, name)) return index;
     }
     return null;
 }
@@ -155,7 +156,7 @@ fn putAll(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
 pub fn mentions(text: []const u8, name: []const u8) bool {
     if (name.len == 0) return false;
     var from: usize = 0;
-    while (std.mem.findPos(u8, text, from, name)) |at| {
+    while (mem.findPos(u8, text, from, name)) |at| {
         const before_ok = at == 0 or !isWordByte(text[at - 1]);
         const end = at + name.len;
         const after_ok = end == text.len or !isWordByte(text[end]);
@@ -182,7 +183,7 @@ pub fn functionNames(gpa: Allocator, text: []const u8) Allocator.Error![]const [
     var names: std.ArrayList([]const u8) = .empty;
     errdefer names.deinit(gpa);
 
-    var lines = std.mem.splitScalar(u8, text, '\n');
+    var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (definedName(line)) |name| {
             try names.append(gpa, name);
@@ -192,13 +193,13 @@ pub fn functionNames(gpa: Allocator, text: []const u8) Allocator.Error![]const [
 }
 
 fn definedName(line: []const u8) ?[]const u8 {
-    if (std.mem.startsWith(u8, line, "function ")) {
+    if (mem.startsWith(u8, line, "function ")) {
         const rest = line["function ".len..];
         const end = nameEnd(rest);
         if (end == 0) return null;
         return rest[0..end];
     }
-    const open = std.mem.findScalar(u8, line, '(') orelse return null;
+    const open = mem.findScalar(u8, line, '(') orelse return null;
     if (open == 0 or open + 1 >= line.len or line[open + 1] != ')') return null;
     const name = line[0..open];
     for (name) |byte| {
@@ -275,7 +276,7 @@ test "functions carry their span and their comment block" {
     try testing.expectEqualStrings("foo", list[0].name);
     // The file header is contiguous with the first doc block, so it travels
     // with the first function.
-    try testing.expect(std.mem.find(u8, list[0].body, "# doc for foo") != null);
+    try testing.expect(mem.find(u8, list[0].body, "# doc for foo") != null);
     try testing.expectEqualStrings("bar", list[1].name);
     try testing.expectEqualStrings("bar() {\n  echo y\n}\n", list[1].body);
 }

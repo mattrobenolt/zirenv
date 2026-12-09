@@ -31,22 +31,28 @@
           };
         in
         {
+          formatter = pkgs.nixfmt-tree;
+
           packages = rec {
             zirenv = pkgs.callPackage ./nix/package.nix { };
             default = zirenv;
           };
 
           devShells.default = pkgs.mkShell {
-            packages = with pkgs; [
-              (zig-bin.fromBuildZon ./build.zig.zon).complete
-              actionlint
-              bats
-              direnv
-              hyperfine
-              just
-              pinact
-              zsh
-            ];
+            packages =
+              with pkgs;
+              [
+                (zig-bin.fromBuildZon ./build.zig.zon).complete
+                actionlint
+                bats
+                direnv
+                fish
+                hyperfine
+                just
+                pinact
+                zsh
+              ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.perf ];
           };
         };
     };
