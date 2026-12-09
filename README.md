@@ -134,6 +134,7 @@ will stay before adding the hook to your shell config:
 ```sh
 eval "$(zirenv hook zsh)"     # in ~/.zshrc
 eval "$(zirenv hook bash)"    # in ~/.bashrc
+zirenv hook fish | source     # in ~/.config/fish/config.fish
 ```
 
 To use it as a drop-in replacement for direnv, symlink it as `direnv`:
