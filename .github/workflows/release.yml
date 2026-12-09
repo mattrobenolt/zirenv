@@ -21,7 +21,7 @@ jobs:
       - name: Install Zig
         # The org's action, which reads `minimum_zig_version` from
         # build.zig.zon and checks the Zig Software Foundation's signature.
-        uses: baskingspot/gh-actions/actions/setup-zig@7357fe0f954ff0c9b7fa8e247cc64eaa7c766dee # main, unreleased
+        uses: baskingspot/gh-actions/actions/setup-zig@a8c8fd0d7e28ac1ceffd1c0eb4dc642f09756c60 # v0.13.3
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
