@@ -13,6 +13,9 @@
   the binary, and that text calls `log_error`; the scan now keeps the whole
   stdlib when a reachable function evaluates anything, so the approval line
   prints instead of `log_error: command not found`.
+- `status --json` is byte-identical to direnv's for a loaded shell and for a
+  stale `DIRENV_FILE`: keys in Go's order, `allowed` as direnv's 0/1/2 status,
+  and `null` instead of an error when the rc is gone.
 - `prune` also prunes `allowed-required`, as its help text and direnv promise:
   approvals for a changed file or a no-longer-allowed rc are removed.
 - fish: `export fish` and `hook fish`, lazy like the other two shells. The

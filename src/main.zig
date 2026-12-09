@@ -1507,43 +1507,60 @@ fn statusJson(
     config: *const Config,
     out: *Writer,
 ) !void {
-    try out.writeAll("{\n  \"config\": {\n    \"SelfPath\": \"");
-    try writeJsonString(out, config.self_path);
-    try out.writeAll("\",\n    \"ConfigDir\": \"");
+    // Go sorts the keys of a map when it marshals one, so this is direnv's
+    // order, not a preference: ConfigDir before SelfPath, foundRC before
+    // loadedRC, allowed before path.
+    try out.writeAll("{\n  \"config\": {\n    \"ConfigDir\": \"");
     try writeJsonString(out, config.conf_dir);
+    try out.writeAll("\",\n    \"SelfPath\": \"");
+    try writeJsonString(out, config.self_path);
     try out.writeAll("\"\n  },\n  \"state\": {\n");
 
-    try out.writeAll("    \"loadedRC\": ");
-    if (env.get("DIRENV_FILE")) |path| {
-        try writeRcJson(gpa, io, config, path, out);
+    try out.writeAll("    \"foundRC\": ");
+    if (try Rc.find(gpa, io, config)) |rc| {
+        try writeRcJson(io, rc, out);
     } else {
         try out.writeAll("null");
     }
-    try out.writeAll(",\n    \"foundRC\": ");
-    if (try Rc.find(gpa, io, config)) |rc| {
-        try writeRcJson(gpa, io, config, rc.path, out);
+    try out.writeAll(",\n    \"loadedRC\": ");
+    if (loadedRc(gpa, io, config, env)) |rc| {
+        try writeRcJson(io, rc, out);
     } else {
         try out.writeAll("null");
     }
     try out.writeAll("\n  }\n}\n");
 }
 
-fn writeRcJson(
-    gpa: Allocator,
-    io: Io,
-    config: *const Config,
-    path: []const u8,
-    out: *Writer,
-) !void {
-    const rc: Rc = try .fromPath(gpa, io, config, path);
+fn writeRcJson(io: Io, rc: Rc, out: *Writer) !void {
+    // 0 allowed, 1 not allowed, 2 denied: direnv's AllowStatus enum, not a
+    // bool, despite the field name.
     const allowed: u8 = switch (rc.status(io)) {
         .allowed => 0,
         .not_allowed => 1,
         .denied => 2,
     };
-    try out.writeAll("{\n      \"path\": \"");
+    try out.writeAll("{\n      \"allowed\": ");
+    try out.print("{d}", .{allowed});
+    try out.writeAll(",\n      \"path\": \"");
     try writeJsonString(out, rc.path);
-    try out.print("\",\n      \"allowed\": {d}\n    }}", .{allowed});
+    try out.writeAll("\"\n    }");
+}
+
+/// What direnv calls a loaded rc: a file name, a watch blob that decodes, and
+/// an rc that still exists. A stale `DIRENV_FILE` after the rc is deleted is
+/// `null`, not an error, because an editor asks this question on every open.
+fn loadedRc(
+    gpa: Allocator,
+    io: Io,
+    config: *const Config,
+    env: *process.Environ.Map,
+) ?Rc {
+    const path = env.get("DIRENV_FILE") orelse return null;
+    const blob = env.get("DIRENV_WATCHES") orelse return null;
+    const entries = watch.decodeBlob(gpa, blob) catch return null;
+    gpa.free(entries);
+    if (!exists(io, path)) return null;
+    return Rc.fromPath(gpa, io, config, path) catch null;
 }
 
 fn cmdExec(

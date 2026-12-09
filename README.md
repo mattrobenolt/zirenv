@@ -175,9 +175,6 @@ version from `build.zig.zon`.
 - `dump` writes bash's `declare -x` block, or a flat JSON object for
   `dump json`. `apply_dump` reads only that block, not direnv's gzenv blobs or
   `export` statements.
-- `status --json` uses direnv's field names in the `config` and `state`
-  objects. direnv prints those fields sorted; zirenv prints them in struct
-  order.
 - `help` ignores its `SHOW_PRIVATE` argument. Private commands such as
   `apply_dump`, `show_dump`, and `watch` run if you name them, but the usage
   text never lists them.

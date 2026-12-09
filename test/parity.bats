@@ -245,3 +245,36 @@ EOF
   ( cd "$dir" && clean "$home" "$ZIRENV" prune ) >/dev/null 2>&1
   [[ $(find "$base" -type f | wc -l) -eq 1 ]]
 }
+
+@test "status --json matches direnv's bytes" {
+  dir=$BATS_TEST_TMPDIR/status
+  mkdir -p "$dir"
+  printf 'export STATUS=1\n' >"$dir/.envrc"
+
+  status_json() {
+    local binary=$1
+    ( cd "$dir" && clean "$home" bash -c \
+      "eval \"\$('$binary' export bash 2>/dev/null)\"; '$binary' status --json" ) |
+      sed "s|$binary|SELF|g"
+  }
+
+  theirs=$(status_json "$DIRENV")
+  ours=$(status_json "$ZIRENV")
+  if [[ $theirs != "$ours" ]]; then
+    printf 'direnv:\n%s\nzirenv:\n%s\n' "$theirs" "$ours" >&2
+    return 1
+  fi
+
+  # A deleted rc is `null`, not an error: editors ask on every open.
+  stale_json() {
+    local binary=$1
+    ( cd "$dir" && clean "$home" DIRENV_FILE=/nope/.envrc "$binary" status --json ) |
+      sed "s|$binary|SELF|g"
+  }
+  theirs=$(stale_json "$DIRENV")
+  ours=$(stale_json "$ZIRENV")
+  if [[ $theirs != "$ours" ]]; then
+    printf 'direnv:\n%s\nzirenv:\n%s\n' "$theirs" "$ours" >&2
+    return 1
+  fi
+}
