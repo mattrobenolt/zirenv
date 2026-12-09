@@ -343,13 +343,14 @@ fn loadRc(
         .denied => return blockedContext(gpa, io, config, rc.path, previous),
     }
 
-    // The message is preformatted so the signal handler only writes.
-    const warn_text = try std.fmt.allocPrint(
-        gpa,
+    // The message is preformatted so the signal handler only writes. A path
+    // too long for the buffer loses the warning, not the activation.
+    var message_buffer: [1024]u8 = undefined;
+    const warn_text = std.fmt.bufPrint(
+        &message_buffer,
         "direnv: {s} is taking a while to execute. Use CTRL-C to give up.\n",
         .{rc.path},
-    );
-    defer gpa.free(warn_text);
+    ) catch "";
     var timer = warn.Timer.arm(warn_text, config.warn_timeout_ms);
     defer timer.disarm();
 
