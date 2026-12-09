@@ -439,6 +439,10 @@ const fish_hook =
     \\  __DIRENV_SELF__ export fish | source
     \\end
     \\
+    \\function __direnv_cd_hook --on-variable PWD
+    \\  __direnv_hook
+    \\end
+    \\
 ;
 
 const testing = std.testing;

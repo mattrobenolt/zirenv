@@ -201,7 +201,7 @@ ENVRC
   fi
 }
 
-@test "the fish hook is lazy and notices a touched watch" {
+@test "the fish hook loads on cd, stays quiet, and notices a touch" {
   [[ -n $FISH ]] || skip "fish is not installed"
   dir=$BATS_TEST_TMPDIR/fish-hook
   mkdir -p "$dir"
@@ -209,17 +209,21 @@ ENVRC
   "$ZIRENV" hook fish >"$BATS_TEST_TMPDIR/hook.fish"
   cat >"$BATS_TEST_TMPDIR/drive.fish" <<EOF
 source '$BATS_TEST_TMPDIR/hook.fish'
-cd '$dir'
 __direnv_stale; echo "fresh=\$status"
-'$ZIRENV' export fish | source
+cd '$dir'
 __direnv_stale; echo "loaded=\$status"
+echo "fishy=\$FISHY"
 sleep 0.01
 touch '$dir/.envrc'
 __direnv_stale; echo "touched=\$status"
+__direnv_hook
+__direnv_stale; echo "again=\$status"
 EOF
   run env -i HOME="$home" PATH="$base_path" TERM=dumb "$FISH" "$BATS_TEST_TMPDIR/drive.fish"
   [ "$status" -eq 0 ]
   [[ $output == *"fresh=0"* ]]
   [[ $output == *"loaded=1"* ]]
+  [[ $output == *"fishy=1"* ]]
   [[ $output == *"touched=0"* ]]
+  [[ $output == *"again=1"* ]]
 }
