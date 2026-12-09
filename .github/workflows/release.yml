@@ -22,6 +22,17 @@ jobs:
         # The org's action, which reads `minimum_zig_version` from
         # build.zig.zon and checks the Zig Software Foundation's signature.
         uses: baskingspot/gh-actions/actions/setup-zig@a8c8fd0d7e28ac1ceffd1c0eb4dc642f09756c60 # v0.13.3
+      - name: Check the tap token
+        # GoReleaser publishes the release and then writes the cask. Without
+        # the token the archives are already on the release when it fails, so
+        # fail here instead, before anything is public.
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo '::error::Set HOMEBREW_TAP_TOKEN (contents: write on mattrobenolt/homebrew-stuff) before tagging.'
+            exit 1
+          fi
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
