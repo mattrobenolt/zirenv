@@ -82,7 +82,31 @@ pub fn emitClosure(
     const marked = try gpa.alloc(bool, list.len);
     defer gpa.free(marked);
     @memset(marked, false);
+    try markReachable(gpa, list, roots, marked);
 
+    var out: Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    var copied: usize = 0;
+    for (list, 0..) |function, index| {
+        // Everything between two definitions is top level and always kept.
+        put(&out, text[copied..function.start]) catch return error.OutOfMemory;
+        if (marked[index]) {
+            put(&out, function.body) catch return error.OutOfMemory;
+        }
+        copied = function.end;
+    }
+    put(&out, text[copied..]) catch return error.OutOfMemory;
+    return out.toOwnedSlice();
+}
+
+/// Marks every function `roots` can reach, following the names each body
+/// mentions. Both the emitter and the `eval` check ask the same question.
+fn markReachable(
+    gpa: Allocator,
+    list: []const Function,
+    roots: []const []const u8,
+    marked: []bool,
+) Allocator.Error!void {
     var pending: std.ArrayList(usize) = .empty;
     defer pending.deinit(gpa);
     for (roots) |root| {
@@ -98,20 +122,25 @@ pub fn emitClosure(
             }
         }
     }
+}
 
-    var out: Writer.Allocating = .init(gpa);
-    errdefer out.deinit();
-    var copied: usize = 0;
+/// Whether the closure reaches a function that can run a name the scan cannot
+/// see. The stdlib has wrappers that `eval` text the binary produced, and that
+/// text may call any function; the caller keeps the whole library then.
+pub fn closureEvals(
+    gpa: Allocator,
+    list: []const Function,
+    roots: []const []const u8,
+) Allocator.Error!bool {
+    const marked = try gpa.alloc(bool, list.len);
+    defer gpa.free(marked);
+    @memset(marked, false);
+    try markReachable(gpa, list, roots, marked);
+
     for (list, 0..) |function, index| {
-        // Everything between two definitions is top level and always kept.
-        put(&out, text[copied..function.start]) catch return error.OutOfMemory;
-        if (marked[index]) {
-            put(&out, function.body) catch return error.OutOfMemory;
-        }
-        copied = function.end;
+        if (marked[index] and mentions(function.body, "eval")) return true;
     }
-    put(&out, text[copied..]) catch return error.OutOfMemory;
-    return out.toOwnedSlice();
+    return false;
 }
 
 fn indexOf(list: []const Function, name: []const u8) ?usize {

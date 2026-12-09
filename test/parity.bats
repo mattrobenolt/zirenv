@@ -227,3 +227,21 @@ EOF
   [[ $output == *"touched=0"* ]]
   [[ $output == *"again=1"* ]]
 }
+
+@test "prune drops the approval for a required file that changed" {
+  dir=$BATS_TEST_TMPDIR/required
+  mkdir -p "$dir"
+  printf 'require_allowed data.txt\n' >"$dir/.envrc"
+  printf 'one\n' >"$dir/data.txt"
+  base=$home/.local/share/direnv/allowed-required
+
+  ( cd "$dir" && clean "$home" DIRENV_REQUIRED=data.txt "$ZIRENV" allow ) >/dev/null 2>&1
+  [[ $(find "$base" -type f | wc -l) -eq 1 ]]
+
+  printf 'two\n' >"$dir/data.txt"
+  ( cd "$dir" && clean "$home" DIRENV_REQUIRED=data.txt "$ZIRENV" allow ) >/dev/null 2>&1
+  [[ $(find "$base" -type f | wc -l) -eq 2 ]]
+
+  ( cd "$dir" && clean "$home" "$ZIRENV" prune ) >/dev/null 2>&1
+  [[ $(find "$base" -type f | wc -l) -eq 1 ]]
+}

@@ -9,6 +9,12 @@
   bootstrap behind a plain rc prints `direnv: loading <rc>`. `hide_env_diff`,
   `log_format`, and a `^$` `log_filter` silence the summary the way direnv
   does.
+- `require_allowed` works again on the subset path. It runs `eval` on text from
+  the binary, and that text calls `log_error`; the scan now keeps the whole
+  stdlib when a reachable function evaluates anything, so the approval line
+  prints instead of `log_error: command not found`.
+- `prune` also prunes `allowed-required`, as its help text and direnv promise:
+  approvals for a changed file or a no-longer-allowed rc are removed.
 - fish: `export fish` and `hook fish`, lazy like the other two shells. The
   parity suite evaluates both tools' fish exports in fish and compares the
   environments.

@@ -1363,20 +1363,29 @@ fn cmdLog(config: *const Config, cursor: *cli.Args) !void {
 /// An allow entry is stale when its rc is gone, or when the rc's contents no
 /// longer hash to the entry's name. Age is not a criterion: a directory you
 /// have not entered for a month is still a directory you may enter tomorrow.
+const ValidRc = struct { hash: []const u8, path: []const u8 };
+
 fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
     _ = out;
-    const allow = try config.allowDir(gpa);
+    // A one-shot command over two small stores: every path and hash shares
+    // the command's lifetime, so one arena covers the walk.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const allow = try config.allowDir(allocator);
+    var valid: std.ArrayList(ValidRc) = .empty;
     var dir = Io.Dir.cwd().openDir(io, allow, .{ .iterate = true }) catch return;
     defer dir.close(io);
 
     var iterator = dir.iterate();
     while (try iterator.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        const entry_path = try Io.Dir.path.join(gpa, &.{ allow, entry.name });
+        const entry_path = try Io.Dir.path.join(allocator, &.{ allow, entry.name });
         const body = Io.Dir.cwd().readFileAlloc(
             io,
             entry_path,
-            gpa,
+            allocator,
             .limited(1 << 20),
         ) catch continue;
         const rc_path = mem.trim(u8, body, " \t\r\n");
@@ -1388,9 +1397,76 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
             Io.Dir.cwd().deleteFile(io, entry_path) catch continue;
             continue;
         }
-        const current = Rc.contentsHash(gpa, io, rc_path) catch continue;
+        const current = Rc.contentsHash(allocator, io, rc_path) catch continue;
         if (!mem.eql(u8, current, entry.name)) {
             Io.Dir.cwd().deleteFile(io, entry_path) catch continue;
+            continue;
+        }
+        try valid.append(allocator, .{
+            .hash = try Rc.pathHash(allocator, rc_path),
+            .path = try allocator.dupe(u8, rc_path),
+        });
+    }
+    try pruneRequired(allocator, io, config, valid.items);
+}
+
+/// `allowed-required` holds one directory per approved rc, named by the rc's
+/// path hash, and one marker per approved file, named by its content hash and
+/// containing the path relative to the rc. An rc that is no longer allowed
+/// loses its directory; a file that changed loses its marker, the way direnv
+/// prunes the same store.
+fn pruneRequired(
+    allocator: Allocator,
+    io: Io,
+    config: *const Config,
+    valid: []const ValidRc,
+) !void {
+    const base = try config.allowedRequiredDir(allocator);
+    var dir = Io.Dir.cwd().openDir(io, base, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+
+    var iterator = dir.iterate();
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const subdir = try Io.Dir.path.join(allocator, &.{ base, entry.name });
+        const rc_path = for (valid) |valid_rc| {
+            if (mem.eql(u8, valid_rc.hash, entry.name)) break valid_rc.path;
+        } else {
+            Io.Dir.cwd().deleteTree(io, subdir) catch {};
+            continue;
+        };
+        const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
+        try pruneRequiredFiles(allocator, io, subdir, rc_dir);
+    }
+}
+
+fn pruneRequiredFiles(
+    allocator: Allocator,
+    io: Io,
+    dir_path: []const u8,
+    rc_dir: []const u8,
+) !void {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+
+    var iterator = dir.iterate();
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const marker = try Io.Dir.path.join(allocator, &.{ dir_path, entry.name });
+        const body = Io.Dir.cwd().readFileAlloc(
+            io,
+            marker,
+            allocator,
+            .limited(1 << 20),
+        ) catch continue;
+        const relative = mem.trim(u8, body, " \t\r\n");
+        const target = try Io.Dir.path.join(allocator, &.{ rc_dir, relative });
+        const current = Rc.contentsHash(allocator, io, target) catch {
+            Io.Dir.cwd().deleteFile(io, marker) catch {};
+            continue;
+        };
+        if (!mem.eql(u8, current, entry.name)) {
+            Io.Dir.cwd().deleteFile(io, marker) catch {};
         }
     }
 }

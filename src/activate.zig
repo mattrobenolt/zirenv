@@ -117,14 +117,17 @@ fn buildScript(
     var body: []const u8 = stdlib_source;
     var subset: ?[]const u8 = null;
     if (!is_dotenv and !scan.needsEverything(rc_contents)) {
-        const selected = try stdlibSubset(gpa, rc_contents, libs, skip_libs);
-        if (selected) |text| {
-            subset = text;
-            body = text;
-        } else {
-            // Nothing the stdlib defines is reachable, so the bootstrap is
-            // smaller than the smallest useful subset.
-            return gpa.print("{s}{s}", .{ prelude, bootstrap_script });
+        switch (try stdlibSubset(gpa, rc_contents, libs, skip_libs)) {
+            .bootstrap => {
+                // Nothing the stdlib defines is reachable, so the bootstrap is
+                // smaller than the smallest useful subset.
+                return gpa.print("{s}{s}", .{ prelude, bootstrap_script });
+            },
+            .subset => |text| {
+                subset = text;
+                body = text;
+            },
+            .full => {},
         }
     }
     defer if (subset) |text| gpa.free(text);
@@ -172,14 +175,23 @@ const bootstrap_script =
     \\
 ;
 
-/// The stdlib reduced to the functions this rc can reach, or null when nothing
-/// it defines is reachable and the bootstrap is smaller still.
+const Stdlib = union(enum) {
+    /// Nothing the library defines is reachable: source the rc directly.
+    bootstrap,
+    /// Only these functions are reachable; the caller owns the text.
+    subset: []const u8,
+    /// A reachable function evaluates text the scan cannot read, so every
+    /// function stays.
+    full,
+};
+
+/// The stdlib reduced to the functions this rc can reach.
 fn stdlibSubset(
     gpa: Allocator,
     rc_contents: []const u8,
     libs: []const []const u8,
     skip_libs: bool,
-) Allocator.Error!?[]const u8 {
+) Allocator.Error!Stdlib {
     const list = try scan.functions(gpa, stdlib_source);
     defer gpa.free(list);
 
@@ -188,13 +200,13 @@ fn stdlibSubset(
     for (list) |function| {
         if (scan.mentions(rc_contents, function.name)) try roots.append(gpa, function.name);
     }
-    if (roots.items.len == 0 and skip_libs) return null;
+    if (roots.items.len == 0 and skip_libs) return .bootstrap;
     try roots.append(gpa, "__main__");
     try roots.append(gpa, "source_env");
     if (!skip_libs) try appendLibNames(gpa, &roots, list, libs);
 
-    const text = try scan.emitClosure(gpa, stdlib_source, list, roots.items);
-    return text;
+    if (try scan.closureEvals(gpa, list, roots.items)) return .full;
+    return .{ .subset = try scan.emitClosure(gpa, stdlib_source, list, roots.items) };
 }
 
 /// Every name the stdlib defines that appears anywhere in a library that is
@@ -306,6 +318,15 @@ test "an rc that reads another file gets the full stdlib" {
     const script = try scriptFor("source_env_if_exists .envrc.local\n", false);
     defer testing.allocator.free(script);
     try testing.expect(mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
+}
+
+test "an rc calling a wrapper that evals gets the full stdlib" {
+    // `require_allowed` runs `eval "$(... check-required ...)"`, and the text
+    // it evaluates calls `log_error`. The scan cannot see into that string, so
+    // the whole library has to stay.
+    const script = try scriptFor("require_allowed data.txt\n", false);
+    defer testing.allocator.free(script);
+    try testing.expect(mem.find(u8, script, "log_error() {") != null);
 }
 
 test "an rc that dispatches through use keeps the dispatched function" {
