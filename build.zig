@@ -91,6 +91,12 @@ pub fn build(b: *std.Build) void {
         .check = true,
     });
     test_step.dependOn(&fmt_check.step);
+
+    // The devshell puts ziglint on PATH; a checkout without one fails the
+    // lint step rather than skipping it, the same as a missing compiler.
+    const lint = b.addSystemCommand(&.{"ziglint"});
+    lint.setCwd(b.path("."));
+    test_step.dependOn(&lint.step);
 }
 
 fn getVersion(b: *std.Build) []const u8 {

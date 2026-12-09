@@ -2,7 +2,8 @@
 //! belong to `bench/bench.sh`, which hyperfine owns; nothing here forks.
 
 const testingx = @import("testingx");
+const codec = @import("bench/codec.zig");
 
 pub fn benchmarkMain(b: *testingx.B) !void {
-    try b.addMod(@import("bench/codec.zig"));
+    try b.addMod(codec);
 }

@@ -43,7 +43,8 @@ fn compressStd(b: *testingx.B, len: usize) !void {
     while (try b.loop()) {
         const hidden = b.blackBox(input);
         var out: Io.Writer = .fixed(&compressed);
-        var c = std_flate.Compress.init(&out, &window, .zlib, .fastest) catch return error.InitFailed;
+        var c = std_flate.Compress.init(&out, &window, .zlib, .fastest) catch
+            return error.InitFailed;
         c.writer.writeAll(hidden) catch return error.WriteFailed;
         c.finish() catch return error.WriteFailed;
         sink +%= out.end;

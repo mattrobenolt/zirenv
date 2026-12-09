@@ -123,12 +123,12 @@ pub fn formatMs(ms: u64, buffer: []u8) []const u8 {
     const ms_per_min = 60 * ms_per_s;
     const ms_per_hour = 60 * ms_per_min;
     if (ms == 0) return "0s";
-    if (ms < ms_per_s) return std.fmt.bufPrint(buffer, "{d}ms", .{ms}) catch "?";
+    if (ms < ms_per_s) return mem.print(buffer, "{d}ms", .{ms}) catch "?";
     if (ms < ms_per_min) {
         if (ms % ms_per_s == 0) {
-            return std.fmt.bufPrint(buffer, "{d}s", .{ms / ms_per_s}) catch "?";
+            return mem.print(buffer, "{d}s", .{ms / ms_per_s}) catch "?";
         }
-        const text = std.fmt.bufPrint(buffer, "{d}.{d:0>3}s", .{
+        const text = mem.print(buffer, "{d}.{d:0>3}s", .{
             ms / ms_per_s,
             ms % ms_per_s,
         }) catch return "?";
@@ -139,12 +139,12 @@ pub fn formatMs(ms: u64, buffer: []u8) []const u8 {
         return buffer[0 .. end + 1];
     }
     if (ms < ms_per_hour) {
-        return std.fmt.bufPrint(buffer, "{d}m{d}s", .{
+        return mem.print(buffer, "{d}m{d}s", .{
             ms / ms_per_min,
             (ms % ms_per_min) / ms_per_s,
         }) catch "?";
     }
-    return std.fmt.bufPrint(buffer, "{d}h{d}m{d}s", .{
+    return mem.print(buffer, "{d}h{d}m{d}s", .{
         ms / ms_per_hour,
         (ms % ms_per_hour) / ms_per_min,
         (ms % ms_per_min) / ms_per_s,

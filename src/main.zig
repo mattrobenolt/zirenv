@@ -33,7 +33,8 @@ fn lap(label: []const u8) void {
     const now = Io.Timestamp.now(timing_io, .awake);
     const delta = now.nanoseconds - timing_last.nanoseconds;
     timing_last = now;
-    std.debug.print("timing {s:<8} {d:>7.1} us\n", .{ label, @as(f64, @floatFromInt(delta)) / 1000.0 });
+    const micros = @as(f64, @floatFromInt(delta)) / 1000.0;
+    print("timing {s:<8} {d:>7.1} us\n", .{ label, micros });
 }
 
 const cli = @import("cli");
@@ -346,7 +347,7 @@ fn loadRc(
     // The message is preformatted so the signal handler only writes. A path
     // too long for the buffer loses the warning, not the activation.
     var message_buffer: [1024]u8 = undefined;
-    const warn_text = std.fmt.bufPrint(
+    const warn_text = mem.print(
         &message_buffer,
         "direnv: {s} is taking a while to execute. Use CTRL-C to give up.\n",
         .{rc.path},
@@ -662,17 +663,17 @@ fn logDiff(gpa: Allocator, config: *const Config, diff: *const EnvDiff) !void {
     for (diff.prev.keys()) |key| {
         if (isDirenvKey(key)) continue;
         if (diff.next.get(key) != null) continue;
-        try parts.append(allocator, try std.fmt.allocPrint(allocator, "-{s}", .{key}));
+        try parts.append(allocator, try allocator.print("-{s}", .{key}));
     }
     for (diff.next.keys()) |key| {
         if (isDirenvKey(key)) continue;
         const sigil: u8 = if (diff.prev.get(key) != null) '~' else '+';
-        try parts.append(allocator, try std.fmt.allocPrint(allocator, "{c}{s}", .{ sigil, key }));
+        try parts.append(allocator, try allocator.print("{c}{s}", .{ sigil, key }));
     }
-    std.mem.sort([]const u8, parts.items, {}, lessThan);
+    mem.sort([]const u8, parts.items, {}, lessThan);
 
     const joined = try mem.join(allocator, " ", parts.items);
-    if (mem.indexOf(u8, format, "%s")) |at| {
+    if (mem.find(u8, format, "%s")) |at| {
         print("{s}export {s}{s}\n", .{ format[0..at], joined, format[at + 2 ..] });
     } else {
         print("{s}\n", .{format});
@@ -1432,7 +1433,8 @@ fn pruneRequired(
         const rc_path = for (valid) |valid_rc| {
             if (mem.eql(u8, valid_rc.hash, entry.name)) break valid_rc.path;
         } else {
-            Io.Dir.cwd().deleteTree(io, subdir) catch {};
+            Io.Dir.cwd().deleteTree(io, subdir) catch |err|
+                std.log.debug("prune required dir: {s}", .{@errorName(err)});
             continue;
         };
         const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
@@ -1462,11 +1464,13 @@ fn pruneRequiredFiles(
         const relative = mem.trim(u8, body, " \t\r\n");
         const target = try Io.Dir.path.join(allocator, &.{ rc_dir, relative });
         const current = Rc.contentsHash(allocator, io, target) catch {
-            Io.Dir.cwd().deleteFile(io, marker) catch {};
+            Io.Dir.cwd().deleteFile(io, marker) catch |err|
+                std.log.debug("prune required file: {s}", .{@errorName(err)});
             continue;
         };
         if (!mem.eql(u8, current, entry.name)) {
-            Io.Dir.cwd().deleteFile(io, marker) catch {};
+            Io.Dir.cwd().deleteFile(io, marker) catch |err|
+                std.log.debug("prune required file: {s}", .{@errorName(err)});
         }
     }
 }
