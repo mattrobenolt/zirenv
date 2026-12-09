@@ -19,9 +19,9 @@ jobs:
         with:
           fetch-depth: 0 # `git describe` names the version.
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
+        # The org's action, which reads `minimum_zig_version` from
+        # build.zig.zon and checks the Zig Software Foundation's signature.
+        uses: baskingspot/gh-actions/actions/setup-zig@7357fe0f954ff0c9b7fa8e247cc64eaa7c766dee # main, unreleased
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
