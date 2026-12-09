@@ -262,7 +262,7 @@ fn cmdExport(
         if (!try reloadNeeded(gpa, io, env)) {
             // The rc still applies; only the directory moved. Record where the
             // shell is now so the hook stops forking here.
-            if (!as_json) try writePwd(gpa, io, out, config, env);
+            if (!as_json) try writePwd(gpa, io, out, config, env, kind);
             return;
         }
     }
@@ -583,11 +583,22 @@ fn writePwd(
     out: *Writer,
     config: *const Config,
     env: *process.Environ.Map,
+    kind: shell.Kind,
 ) !void {
     const pwd = shellPwd(io, config);
     if (mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
-    const escaped = try shell.escape(gpa, pwd);
-    try out.print("export DIRENV_PWD={s};", .{escaped});
+    switch (kind) {
+        .bash, .zsh => {
+            const escaped = try shell.escape(gpa, pwd);
+            defer gpa.free(escaped);
+            try out.print("export DIRENV_PWD={s};", .{escaped});
+        },
+        .fish => {
+            const escaped = try shell.fishEscape(gpa, pwd);
+            defer gpa.free(escaped);
+            try out.print("set -x -g 'DIRENV_PWD' {s};", .{escaped});
+        },
+    }
 }
 
 /// Resolves a relative watch against the work directory and stats it, so the
@@ -631,7 +642,6 @@ fn exists(io: Io, path: []const u8) bool {
     return true;
 }
 
-/// The `+A ~B -C` line direnv prints above the prompt after a reload.
 /// The `direnv: export +FOO ~PATH` line, shaped like direnv's: added, then
 /// removed, then changed, each group sorted by name, and `DIRENV_` internals
 /// dropped. Silenced by an empty log format or a `^$` filter, the same two
@@ -641,25 +651,26 @@ fn logDiff(gpa: Allocator, config: *const Config, diff: *const EnvDiff) !void {
     const format = config.effectiveLogFormat();
     if (format.len == 0) return;
 
+    // One line, one lifetime: the sigils, the joined text, and the list all
+    // go when the arena does.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
     var parts: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (parts.items) |part| gpa.free(part);
-        parts.deinit(gpa);
-    }
     for (diff.prev.keys()) |key| {
         if (isDirenvKey(key)) continue;
         if (diff.next.get(key) != null) continue;
-        try parts.append(gpa, try std.fmt.allocPrint(gpa, "-{s}", .{key}));
+        try parts.append(allocator, try std.fmt.allocPrint(allocator, "-{s}", .{key}));
     }
     for (diff.next.keys()) |key| {
         if (isDirenvKey(key)) continue;
         const sigil: u8 = if (diff.prev.get(key) != null) '~' else '+';
-        try parts.append(gpa, try std.fmt.allocPrint(gpa, "{c}{s}", .{ sigil, key }));
+        try parts.append(allocator, try std.fmt.allocPrint(allocator, "{c}{s}", .{ sigil, key }));
     }
     std.mem.sort([]const u8, parts.items, {}, lessThan);
 
-    const joined = try mem.join(gpa, " ", parts.items);
-    defer gpa.free(joined);
+    const joined = try mem.join(allocator, " ", parts.items);
     if (mem.indexOf(u8, format, "%s")) |at| {
         print("{s}export {s}{s}\n", .{ format[0..at], joined, format[at + 2 ..] });
     } else {

@@ -175,3 +175,51 @@ check_forms() {
   [[ $output == *"loading"* ]]
   [[ $output != *"export +"* ]]
 }
+
+@test "fish keeps the same environment direnv gives it" {
+  [[ -n $FISH ]] || skip "fish is not installed"
+  dir=$BATS_TEST_TMPDIR/fish
+  mkdir -p "$dir/bin"
+  cat >"$dir/.envrc" <<'ENVRC'
+export SPACE='a b'
+export QUOTE="it's \"quoted\""
+export NEWLINE=$'one\ntwo'
+export TAB=$'a\tb'
+export BACKSLASH='c:\path'
+export UTF8='héllo'
+export EMPTY=
+PATH_add bin
+ENVRC
+  theirs=$(result_fish "$DIRENV" "$dir" "$home" GONE=x)
+  ours=$(result_fish "$ZIRENV" "$dir" "$home" GONE=x)
+  if [[ $theirs != "$ours" ]]; then
+    printf '%s\n' "$theirs" >"$BATS_TEST_TMPDIR/direnv.fish.env"
+    printf '%s\n' "$ours" >"$BATS_TEST_TMPDIR/zirenv.fish.env"
+    printf 'fish environments differ\n' >&2
+    diff -u "$BATS_TEST_TMPDIR/direnv.fish.env" "$BATS_TEST_TMPDIR/zirenv.fish.env" >&2 || true
+    return 1
+  fi
+}
+
+@test "the fish hook is lazy and notices a touched watch" {
+  [[ -n $FISH ]] || skip "fish is not installed"
+  dir=$BATS_TEST_TMPDIR/fish-hook
+  mkdir -p "$dir"
+  printf 'export FISHY=1\n' >"$dir/.envrc"
+  "$ZIRENV" hook fish >"$BATS_TEST_TMPDIR/hook.fish"
+  cat >"$BATS_TEST_TMPDIR/drive.fish" <<EOF
+source '$BATS_TEST_TMPDIR/hook.fish'
+cd '$dir'
+__direnv_stale; echo "fresh=\$status"
+'$ZIRENV' export fish | source
+__direnv_stale; echo "loaded=\$status"
+sleep 0.01
+touch '$dir/.envrc'
+__direnv_stale; echo "touched=\$status"
+EOF
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb "$FISH" "$BATS_TEST_TMPDIR/drive.fish"
+  [ "$status" -eq 0 ]
+  [[ $output == *"fresh=0"* ]]
+  [[ $output == *"loaded=1"* ]]
+  [[ $output == *"touched=0"* ]]
+}

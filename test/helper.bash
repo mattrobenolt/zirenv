@@ -25,6 +25,10 @@ clean() {
   env -i HOME="$home" PATH="$base_path" TERM=dumb "$@"
 }
 
+# Fish lives in the devshell, not in the clean PATH the fixtures use, so the
+# tests resolve it here and pass the absolute path through `env -i`.
+FISH=$(command -v fish || true)
+
 # The environment a shell ends up with after evaluating an export.
 result() {
   local binary=$1 dir=$2 home=$3
@@ -34,6 +38,16 @@ result() {
       setopt nonomatch
       unset -m "DIRENV_*"
       env' ) | grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=)' | sort
+}
+
+# The fish version of `result`: fish evaluates the export, then `env` prints
+# what the shell kept.
+result_fish() {
+  local binary=$1 dir=$2 home=$3
+  shift 3
+  ( cd "$dir" && clean "$home" "$@" "$FISH" -c '
+      '"$binary"' export fish 2>/dev/null | source
+      env' ) | grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=|DIRENV_[A-Za-z_]*=)' | grep -v '^$' | sort
 }
 
 # Leaving a directory restores the environment the shell had before.

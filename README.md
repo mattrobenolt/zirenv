@@ -1,12 +1,13 @@
 # zirenv
 
-direnv rewritten in Zig, for bash and zsh. It runs the same `.envrc` files and
-uses the same allow store, so a repository direnv already allowed stays
-allowed.
+direnv rewritten in Zig, for bash, zsh, and fish. It runs the same `.envrc`
+files and uses the same allow store, so a repository direnv already allowed
+stays allowed.
 
 direnv's hook starts a Go binary before every prompt to find out whether
 anything changed. zirenv answers that with shell builtins and `stat`, and runs
-the binary only when the directory moved or a watched file changed. An
+the binary only when the directory moved or a watched file changed. That holds
+in all three shells: fish's `test`, `string`, and `set` are builtins too. An
 activation is that binary plus one `bash` child. direnv's is six processes,
 four of them direnv calling itself.
 
@@ -165,9 +166,9 @@ version from `build.zig.zon`.
 
 ## What is not there
 
-- `hook` and `export` support bash and zsh, and `export json` works. fish,
-  pwsh, tcsh, elvish, murex, vim, gha, systemd, and gzenv are absent.
-  `hook fish` and `export fish` fail with `UnknownShell`.
+- `hook` and `export` support bash, zsh, and fish, and `export json` works.
+  pwsh, tcsh, elvish, murex, vim, gha, systemd, and gzenv are absent; those
+  names fail with `UnknownShell`.
 - `DIRENV_DIFF` is a versioned base64 blob of this project's before-and-after
   maps (`src/EnvDiff.zig`), not direnv's gzenv.
 - `dump` writes bash's `declare -x` block, or a flat JSON object for

@@ -36,7 +36,7 @@ checksum:
 homebrew_casks:
   - name: zirenv
     homepage: https://github.com/mattrobenolt/zirenv
-    description: direnv rewritten in Zig, for bash and zsh
+    description: direnv rewritten in Zig, for bash, zsh, and fish
     binaries:
       - zirenv
     repository:

@@ -1,10 +1,10 @@
 //! The shells this tool speaks.
 //!
-//! Only zsh and bash. direnv also supports fish, pwsh, tcsh, elvish, murex,
-//! vim, gha, systemd, gzenv, and json; every one of those costs a formatter
-//! and a hook nobody here runs. The escaping is byte-identical to direnv's,
-//! because a dropped backslash breaks a shell in a way users blame on the
-//! environment, not the tool.
+//! zsh, bash, and fish. direnv also supports pwsh, tcsh, elvish, murex, vim,
+//! gha, systemd, gzenv, and json; every one of those costs a formatter and a
+//! hook nobody here runs. The escaping is byte-identical to direnv's, because
+//! a dropped backslash breaks a shell in a way users blame on the environment,
+//! not the tool.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -17,6 +17,7 @@ const EnvDiff = @import("EnvDiff.zig");
 pub const Kind = enum {
     bash,
     zsh,
+    fish,
 
     /// `$0` arrives as the shell's name, sometimes with a leading dash.
     pub fn detect(target: []const u8) ?Kind {
@@ -164,11 +165,16 @@ pub fn escape(gpa: Allocator, text: []const u8) Allocator.Error![]const u8 {
 }
 
 pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const EnvDiff) !void {
-    _ = kind;
+    // Everything here is a small string with the same lifetime: one line of
+    // shell. The arena frees the lot at once, and a failing allocation leaves
+    // no partial frees to get wrong.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
     // Sorted so two runs of the same activation produce the same bytes. A
     // shell does not care, but a diff in a test does.
-    const names = try gpa.alloc([]const u8, diff.next.count() + diff.prev.count());
-    defer gpa.free(names);
+    const names = try allocator.alloc([]const u8, diff.next.count() + diff.prev.count());
     var count: usize = 0;
     for (diff.next.keys()) |key| {
         names[count] = key;
@@ -183,15 +189,112 @@ pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const Env
     mem.sort([]const u8, names[0..count], {}, lessThan);
 
     for (names[0..count]) |key| {
-        if (diff.next.get(key)) |value| {
-            const escaped_key = try escape(gpa, key);
-            const escaped_value = try escape(gpa, value);
-            try writer.print("export {s}={s};", .{ escaped_key, escaped_value });
-        } else {
-            const escaped_key = try escape(gpa, key);
-            try writer.print("unset {s};", .{escaped_key});
+        const value = diff.next.get(key);
+        switch (kind) {
+            .bash, .zsh => try writePosixVar(writer, allocator, key, value),
+            .fish => try writeFishVar(writer, allocator, key, value),
         }
     }
+}
+
+fn writePosixVar(writer: *Writer, allocator: Allocator, key: []const u8, value: ?[]const u8) !void {
+    const escaped_key = try escape(allocator, key);
+    if (value) |text| {
+        const escaped_value = try escape(allocator, text);
+        try writer.print("export {s}={s};", .{ escaped_key, escaped_value });
+    } else {
+        try writer.print("unset {s};", .{escaped_key});
+    }
+}
+
+/// `PATH` is a list in fish, not a colon-separated string, so it is the one
+/// variable direnv's formatter splits. Everything else is a quoted scalar.
+fn writeFishVar(writer: *Writer, allocator: Allocator, key: []const u8, value: ?[]const u8) !void {
+    const escaped_key = try fishEscape(allocator, key);
+    if (value) |text| {
+        if (mem.eql(u8, key, "PATH")) {
+            try writer.writeAll("set -x -g PATH");
+            var parts = mem.splitScalar(u8, text, ':');
+            while (parts.next()) |part| {
+                try writer.print(" {s}", .{try fishEscape(allocator, part)});
+            }
+            try writer.writeByte(';');
+            return;
+        }
+        const escaped_value = try fishEscape(allocator, text);
+        try writer.print("set -x -g {s} {s};", .{ escaped_key, escaped_value });
+    } else {
+        try writer.print("set -e -g {s};", .{escaped_key});
+    }
+}
+
+const FishShape = enum { literal, backslashed, named, hex };
+
+fn fishShape(byte: u8) FishShape {
+    if (byte == tab or byte == lf or byte == cr) return .named;
+    if (byte <= us) return .hex;
+    if (byte == single_quote or byte == backslash_char) return .backslashed;
+    if (byte <= tilde) return .literal;
+    return .hex;
+}
+
+/// A fish string literal, the way direnv writes one: single quotes, `\` and
+/// `\'` inside them, and every other byte that is not printable ASCII spelled
+/// as an unquoted `\Xnn` escape between two empty quoted runs. Fish has no
+/// `$'...'`, so breaking the quote is the only way to write a control byte.
+pub fn fishEscape(gpa: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var size: usize = 2;
+    for (text) |byte| {
+        size += switch (fishShape(byte)) {
+            .literal => 1,
+            .backslashed => 2,
+            .named => 4,
+            .hex => 6,
+        };
+    }
+
+    const out = try gpa.alloc(u8, size);
+    var index: usize = 0;
+    out[index] = single_quote;
+    index += 1;
+    for (text) |byte| {
+        switch (fishShape(byte)) {
+            .literal => {
+                out[index] = byte;
+                index += 1;
+            },
+            .backslashed => {
+                out[index] = backslash_char;
+                out[index + 1] = byte;
+                index += 2;
+            },
+            .named => {
+                out[index] = single_quote;
+                out[index + 1] = backslash_char;
+                out[index + 2] = switch (byte) {
+                    tab => 't',
+                    lf => 'n',
+                    else => 'r',
+                };
+                out[index + 3] = single_quote;
+                index += 4;
+            },
+            .hex => {
+                var digits: [2]u8 = undefined;
+                hexChars(byte, &digits);
+                out[index] = single_quote;
+                out[index + 1] = backslash_char;
+                out[index + 2] = 'X';
+                out[index + 3] = digits[0];
+                out[index + 4] = digits[1];
+                out[index + 5] = single_quote;
+                index += 6;
+            },
+        }
+    }
+    out[index] = single_quote;
+    assert(index + 1 == out.len);
+    return out;
 }
 
 fn lessThan(_: void, left: []const u8, right: []const u8) bool {
@@ -206,11 +309,15 @@ fn lessThan(_: void, left: []const u8, right: []const u8) bool {
 /// costs no process at all. direnv forks a Go binary on every prompt to make
 /// the same decision.
 pub fn hook(gpa: Allocator, kind: Kind, self_path: []const u8) Allocator.Error![]const u8 {
-    const escaped_path = try escape(gpa, self_path);
+    const escaped_path = switch (kind) {
+        .zsh, .bash => try escape(gpa, self_path),
+        .fish => try fishEscape(gpa, self_path),
+    };
     defer gpa.free(escaped_path);
     const template = switch (kind) {
         .zsh => zsh_hook,
         .bash => bash_hook,
+        .fish => fish_hook,
     };
     // A marker, not a format string: the hook is full of `${...}`, and every
     // brace would need doubling.
@@ -305,6 +412,35 @@ const bash_hook =
     \\
 ;
 
+// Fish has no precmd hooks and no `$'...'` quoting, so the guard is its own
+// dialect: `string split` and `string sub` are command substitutions, but fish
+// runs them without a fork, and the loop itself is builtins.
+const fish_hook =
+    \\
+    \\function __direnv_stale
+    \\  test -n "$DIRENV_STAMP"; or return 0
+    \\  test "$PWD" -ef "$DIRENV_PWD"; or test "$PWD" = "$DIRENV_PWD"; or return 0
+    \\  for entry in (string split \n -- "$DIRENV_WATCHES_TEXT")
+    \\    test -n "$entry"; or continue
+    \\    set -l path (string sub -s 2 -- "$entry")
+    \\    if string match -q '+*' -- "$entry"
+    \\      if not test -e "$path"; or test "$path" -nt "$DIRENV_STAMP"
+    \\        return 0
+    \\      end
+    \\    else if test -e "$path"
+    \\      return 0
+    \\    end
+    \\  end
+    \\  return 1
+    \\end
+    \\
+    \\function __direnv_hook --on-event fish_prompt
+    \\  __direnv_stale; or return
+    \\  __DIRENV_SELF__ export fish | source
+    \\end
+    \\
+;
+
 const testing = std.testing;
 
 test "plain values are not quoted" {
@@ -359,5 +495,45 @@ test "shell detection takes the basename and a leading dash" {
     try testing.expectEqual(Kind.zsh, Kind.detect("zsh").?);
     try testing.expectEqual(Kind.zsh, Kind.detect("-zsh").?);
     try testing.expectEqual(Kind.bash, Kind.detect("/bin/bash").?);
-    try testing.expect(Kind.detect("fish") == null);
+    try testing.expectEqual(Kind.fish, Kind.detect("fish").?);
+    try testing.expect(Kind.detect("tcsh") == null);
+}
+
+test "fish values use direnv's quoting" {
+    const gpa = testing.allocator;
+    const Case = struct { in: []const u8, out: []const u8 };
+    const cases = [_]Case{
+        .{ .in = "ABC", .out = "'ABC'" },
+        .{ .in = "a b", .out = "'a b'" },
+        .{ .in = "it's", .out = "'it\\'s'" },
+        .{ .in = "c:\\path", .out = "'c:\\\\path'" },
+        .{ .in = "one\ntwo", .out = "'one'\\n'two'" },
+        .{ .in = "a\tb", .out = "'a'\\t'b'" },
+        .{ .in = "\x01", .out = "''\\X01''" },
+        .{ .in = "\x7f", .out = "''\\X7f''" },
+        // The bytes of `é`, each broken out of the quotes.
+        .{ .in = "\xc3\xa9", .out = "''\\Xc3''\\Xa9''" },
+    };
+    for (cases) |case| {
+        const escaped = try fishEscape(gpa, case.in);
+        defer gpa.free(escaped);
+        try testing.expectEqualStrings(case.out, escaped);
+    }
+}
+
+test "a fish export writes PATH as a list and erases removed names" {
+    const gpa = testing.allocator;
+    var diff: EnvDiff = .init(gpa);
+    defer diff.deinit();
+    try diff.prev.put("GONE", "x");
+    try diff.next.put("PATH", "/a:/b");
+    try diff.next.put("FOO", "a b");
+
+    var buffer: [256]u8 = undefined;
+    var writer: Writer = .fixed(&buffer);
+    try writeExport(&writer, gpa, .fish, &diff);
+    try testing.expectEqualStrings(
+        "set -x -g 'FOO' 'a b';set -e -g 'GONE';set -x -g PATH '/a' '/b';",
+        writer.buffered(),
+    );
 }
