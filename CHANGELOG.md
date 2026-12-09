@@ -10,7 +10,14 @@
   `export -p`.
 - `status --json`, `require_allowed` approvals, and `fetchurl` over HTTPS.
 - The stdlib and `lib/*.sh` load only when the rc names something they define:
-  a plain activation went from 7.5 ms to 3.2 ms.
+  a plain activation went from 7.5 ms to 3.2 ms. `use` and `layout` are
+  dynamic dispatch, so an rc that mentions either loads both in full.
+- `DIRENV_WATCHES` is direnv's base64(zlib(JSON)) blob, so flake-env and
+  nix-direnv decode it without a `direnv watch` fallback. The fork-free hook
+  reads `DIRENV_WATCHES_TEXT` instead, and a foreign encoding is ignored
+  rather than recorded as a file name.
+- `export -p` parsing accepts the multi-line double-quoted values bash 3.2
+  emits for a variable that contains a newline.
 - `bench/bench.sh` compares both tools with hyperfine.
 - `show_dump` prints a watch list the way nix-direnv reads it, so `use flake`
   invalidates its cached profile when a watched file changes.

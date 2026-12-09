@@ -36,9 +36,10 @@ one argument and takes the destination from context.
    stdlib functions that used to call the binary are shell builtins now, and
    `test/parity.sh` exists to catch a behaviour change when you touch them.
 
-`DIRENV_STAMP`, `DIRENV_WATCHES`, `DIRENV_EXPORT_FILE`, `DIRENV_LOG_FORMAT`,
-and `DIRENV_LOG_FILTER` are internal. Everything except `DIRENV_EXPORT_FILE`
-may reach the user's shell; `DIRENV_EXPORT_FILE` is in the diff ignore list.
+`DIRENV_STAMP`, `DIRENV_WATCHES`, `DIRENV_WATCHES_TEXT`, `DIRENV_EXPORT_FILE`,
+`DIRENV_LOG_FORMAT`, and `DIRENV_LOG_FILTER` are internal. Everything except
+`DIRENV_EXPORT_FILE` may reach the user's shell; `DIRENV_EXPORT_FILE` is in the
+diff ignore list.
 
 ## Verification
 

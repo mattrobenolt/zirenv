@@ -38,9 +38,9 @@ hyperfine=$(command -v hyperfine)
 
 # This script is usually started from a shell direnv already activated. That
 # state would leak into both commands and hide the work being measured.
-unset DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_FILE DIRENV_STAMP
+unset DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_WATCHES_TEXT DIRENV_FILE DIRENV_STAMP
 unset_args=()
-for name in DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_FILE DIRENV_STAMP; do
+for name in DIRENV_DIR DIRENV_DIFF DIRENV_WATCHES DIRENV_WATCHES_TEXT DIRENV_FILE DIRENV_STAMP; do
   unset_args+=(-u "$name")
 done
 

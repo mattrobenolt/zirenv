@@ -81,17 +81,24 @@ two `stat` calls in the shell instead of a Go binary.
 `direnv hook zsh` emits a hook whose first act is a shell function:
 
 ```zsh
-[[ -n $DIRENV_STAMP && $PWD == ${DIRENV_DIR#-} ]] || return 0
-for entry in ${(f)DIRENV_WATCHES}; do
+[[ -n $DIRENV_STAMP && $PWD -ef ${DIRENV_DIR#-} ]] || return 0
+for entry in ${(f)DIRENV_WATCHES_TEXT}; do
   +*) [[ -e ${entry#+} && ${entry#+} -nt $DIRENV_STAMP ]] && return 0 ;;
   -*) [[ -e ${entry#-} ]] && return 0 ;;
 esac
 ```
 
-`DIRENV_WATCHES` records each watched file with a `+` when it existed at
+`DIRENV_WATCHES_TEXT` records each watched file with a `+` when it existed at
 activation and a `-` when it did not, so a deleted file, a created `.env`, and
 an edited `.envrc` all trigger a reload exactly once. The stamp file's mtime is
-the moment the activation finished. Nothing is forked to compare them.
+the moment the activation finished. Nothing is forked to compare them. `-ef`
+compares the directory by inode, so a shell whose `PWD` is a symlink does not
+look stale on every prompt.
+
+`DIRENV_WATCHES` carries the same list in direnv's own encoding,
+base64(zlib(JSON)), because `lib/*.sh` decoders such as flake-env and
+nix-direnv read it. Both encodings are written on every activation, and both
+are accepted on input.
 
 The binary makes the same decision with `stat` when it does run, so a `cd`
 inside a project that changes nothing produces no output and no exports.
