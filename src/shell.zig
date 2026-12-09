@@ -242,7 +242,8 @@ const zsh_hook =
     \\  trap - SIGINT
     \\}
     \\__direnv_stale() {
-    \\  [[ -n $DIRENV_STAMP && $PWD == "$DIRENV_PWD" ]] || return 0
+    \\  [[ -n $DIRENV_STAMP ]] || return 0
+    \\  [[ $PWD == "$DIRENV_PWD" || $PWD -ef "$DIRENV_PWD" ]] || return 0
     \\  local entry
     \\  for entry in ${(f)DIRENV_WATCHES_TEXT}; do
     \\    [[ -n $entry ]] || continue
@@ -277,7 +278,8 @@ const bash_hook =
     \\  return $previous_exit_status;
     \\};
     \\__direnv_stale() {
-    \\  [[ -n $DIRENV_STAMP && $PWD == "$DIRENV_PWD" ]] || return 0;
+    \\  [[ -n $DIRENV_STAMP ]] || return 0
+    \\  [[ $PWD == "$DIRENV_PWD" || $PWD -ef "$DIRENV_PWD" ]] || return 0;
     \\  local rest=$DIRENV_WATCHES_TEXT entry;
     \\  while [[ -n $rest ]]; do
     \\    entry=${rest%%$'\n'*};

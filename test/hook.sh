@@ -13,7 +13,8 @@ zirenv=${1:-$here/zig-out/fast/bin/zirenv}
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/proj/sub"
+mkdir -p "$root/proj/sub" "$root/home" "$root/cfg"
+printf '[whitelist]\nprefix = ["/"]\n' >"$root/cfg/direnv.toml"
 printf 'watch_file extra.txt\nexport FOO=bar\n' >"$root/proj/.envrc"
 touch "$root/proj/extra.txt"
 
@@ -37,9 +38,11 @@ check() { # <label> <expected exit> <command...>
   fi
 }
 
+# A HOME and config of its own: the developer's direnv.toml must not decide
+# whether this fixture is allowed to load.
 activate() {
-  eval "$(env -u DIRENV_DIR -u DIRENV_DIFF -u DIRENV_WATCHES -u DIRENV_WATCHES_TEXT \
-    -u DIRENV_FILE -u DIRENV_PWD -u DIRENV_STAMP "$Z" export "$name" 2>/dev/null)"
+  eval "$(env -i HOME="$root/home" PATH="$PATH" TERM=dumb DIRENV_CONFIG="$root/cfg" \
+    "$Z" export "$name" 2>/dev/null)"
 }
 
 eval "$("$Z" hook "$name")"

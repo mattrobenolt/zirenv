@@ -321,8 +321,7 @@ test "a symlinked lib is read through the link" {
     var env: Env = .init(gpa);
     defer env.deinit();
     try env.put("HOME", "/tmp");
-    try env.put("DIRENV_CONFIG", try std.fmt.allocPrint(
-        gpa,
+    try env.put("DIRENV_CONFIG", try gpa.print(
         ".zig-cache/tmp/{s}",
         .{tmp.sub_path[0..]},
     ));

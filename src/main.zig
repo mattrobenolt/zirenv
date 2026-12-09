@@ -238,7 +238,7 @@ fn cmdExport(
         if (!try reloadNeeded(gpa, io, env)) {
             // The rc still applies; only the directory moved. Record where the
             // shell is now so the hook stops forking here.
-            if (!as_json) try writePwd(gpa, out, config.work_dir, env);
+            if (!as_json) try writePwd(gpa, io, out, config, env);
             return;
         }
     }
@@ -402,7 +402,7 @@ fn unload(
     const entries = try absentRcWatches(gpa, config);
     const stamp = try watch.writeStamp(gpa, io, config.cache_dir, config.work_dir);
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{config.work_dir}));
-    try new_env.put("DIRENV_PWD", config.work_dir);
+    try new_env.put("DIRENV_PWD", shellPwd(io, config));
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, entries));
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, entries));
     try new_env.put("DIRENV_STAMP", stamp);
@@ -445,7 +445,7 @@ fn recordContext(
     const dir = Io.Dir.path.dirname(path) orelse "/";
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{dir}));
     try new_env.put("DIRENV_FILE", path);
-    try new_env.put("DIRENV_PWD", config.work_dir);
+    try new_env.put("DIRENV_PWD", shellPwd(io, config));
     const watched = normaliseWatches(gpa, io, config, new_env, dir) catch
         try absentRcWatches(gpa, config);
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, watched));
@@ -522,10 +522,33 @@ fn appendAncestorWatches(
     }
 }
 
+/// The shell's own spelling of the working directory.
+///
+/// `getcwd` returns the physical path, and a shell can hold the same directory
+/// under another name (`/tmp` against `/private/tmp` on macOS, or any symlink).
+/// Recording the shell's spelling keeps the hook on its string comparison;
+/// the hook still falls back to an inode comparison.
+fn shellPwd(io: Io, config: *const Config) []const u8 {
+    const claimed = config.env.get("PWD") orelse return config.work_dir;
+
+    if (!Io.Dir.path.isAbsolute(claimed)) return config.work_dir;
+    const actual = Io.Dir.cwd().statFile(io, config.work_dir, .{}) catch return config.work_dir;
+    const other = Io.Dir.cwd().statFile(io, claimed, .{}) catch return config.work_dir;
+    if (actual.inode != other.inode) return config.work_dir;
+    return claimed;
+}
+
 /// Prints `export DIRENV_PWD=...` when the shell has moved. The hook compares
 /// this value instead of the rc's directory, because a subdirectory of the rc
 /// still has the same rc loaded.
-fn writePwd(gpa: Allocator, out: *Writer, pwd: []const u8, env: *process.Environ.Map) !void {
+fn writePwd(
+    gpa: Allocator,
+    io: Io,
+    out: *Writer,
+    config: *const Config,
+    env: *process.Environ.Map,
+) !void {
+    const pwd = shellPwd(io, config);
     if (std.mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
     const escaped = try shell.escape(gpa, pwd);
     try out.print("export DIRENV_PWD={s};", .{escaped});
@@ -1480,8 +1503,7 @@ test "the usage banner names the compatibility and build versions" {
     var out: Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try help(&out.writer);
-    const expected = try std.fmt.allocPrint(
-        testing.allocator,
+    const expected = try testing.allocator.print(
         "direnv v2.38.2 (zirenv v{s})\n",
         .{version},
     );
@@ -1508,7 +1530,7 @@ test "version stays machine parseable" {
     defer build.deinit();
     var build_cursor: cli.Args = .fromSlice(&.{"--build"});
     try cmdVersion(&build_cursor, &build.writer);
-    const expected = try std.fmt.allocPrint(testing.allocator, "{s}\n", .{version});
+    const expected = try testing.allocator.print("{s}\n", .{version});
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, build.written());
 }

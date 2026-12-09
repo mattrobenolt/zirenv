@@ -21,8 +21,8 @@ const stdx = @import("stdx");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const Sha256 = std.crypto.hash.sha2.Sha256;
 const Writer = Io.Writer;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Entry = struct {
     path: []const u8,
@@ -38,7 +38,7 @@ pub fn parseText(gpa: Allocator, io: Io, text: []const u8) Allocator.Error![]Ent
 /// Renders the watch list in the form the hook reads from
 /// `DIRENV_WATCHES_TEXT`.
 pub fn renderText(gpa: Allocator, entries: []const Entry) Allocator.Error![]u8 {
-    var out: Io.Writer.Allocating = .init(gpa);
+    var out: Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     for (entries) |entry| {
         const mark: u8 = if (entry.existed) '+' else '-';
@@ -113,7 +113,7 @@ fn writeJsonString(writer: *Writer, text: []const u8) Writer.Error!void {
     };
 }
 
-const BlobError = Allocator.Error || error{ NotBlob, InvalidBlob };
+pub const BlobError = Allocator.Error || error{ NotBlob, InvalidBlob };
 
 /// Reads an inherited `DIRENV_WATCHES`. Returns null when the value is not a
 /// format this build can read: a compressed blob that fails to inflate, or a
@@ -121,7 +121,10 @@ const BlobError = Allocator.Error || error{ NotBlob, InvalidBlob };
 /// rebuilds instead of inventing a file name from another tool's encoding.
 pub fn parseInherited(gpa: Allocator, io: Io, text: []const u8) Allocator.Error!?[]Entry {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
-    if (trimmed.len == 0) return try gpa.alloc(Entry, 0);
+    if (trimmed.len == 0) {
+        const none = try gpa.alloc(Entry, 0);
+        return none;
+    }
     if (looksLikeBlob(trimmed)) {
         return decodeBlob(gpa, trimmed) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -220,7 +223,8 @@ fn parseList(gpa: Allocator, io: Io, text: []const u8) Allocator.Error!?[]Entry 
         const existed = marked orelse exists(io, path);
         try entries.append(gpa, .{ .path = path, .existed = existed });
     }
-    return try entries.toOwnedSlice(gpa);
+    const list = try entries.toOwnedSlice(gpa);
+    return list;
 }
 
 fn isForeignBlobPath(io: Io, path: []const u8) bool {
@@ -330,9 +334,9 @@ test "a blob from direnv decodes with its paths and existence" {
     // Captured from direnv 2.38.2: one existing file, one missing file.
     const blob =
         "eJys0Etu8zAMBOC7aB1E1MOknHv8qx9dUCKNuLBjQ1KTPtC7d5lmU6BAD0DON_P_w-zcz-Zk7F7nK3e1fd3te73" ++
-        "ZvW7P9qiXay3mYNZN-ryqOTkakdIwBjwYfZ1bb-bU64t-Hu6v_jWtza7cuz0uW-HFtjNXtTJXvVwtL8t2s6whgNM4" ++
-        "AaSJJVNkDLFwKhQhQ2QaguOxJJ98VC-JSQLjUEjigOmvUaKXN5vJl0AjRSdZHKAMEyYhVGBIqJhj8oyQC7OMaUQE" ++
-        "cqJBvGeHEuC7Ce6UiZf2YHnYmH_b5OE6_5j59DUAQiuY_w==";
+        "ZvW7P9qiXay3mYNZN-ryqOTkakdIwBjwYfZ1bb-bU64t-Hu6v_jWtza7cuz0uW-HFtjNXtTJXvVwtL8t2s6whgN" ++
+        "M4AaSJJVNkDLFwKhQhQ2QaguOxJJ98VC-JSQLjUEjigOmvUaKXN5vJl0AjRSdZHKAMEyYhVGBIqJhj8oyQC7OMa" ++
+        "UQEcqJBvGeHEuC7Ce6UiZf2YHnYmH_b5OE6_5j59DUAQiuY_w==";
     const entries = try decodeBlob(gpa, blob);
     defer {
         for (entries) |entry| gpa.free(entry.path);
