@@ -27,7 +27,7 @@ pub const Outcome = struct {
     failed: bool,
 };
 
-pub const Error = error{ SpawnFailed, DumpFailed } || Allocator.Error;
+pub const Error = error{ SpawnFailed, DumpFailed, TooManyFunctions } || Allocator.Error;
 
 /// The name the rc sees. Kept from direnv so a script that checks it still
 /// works.
