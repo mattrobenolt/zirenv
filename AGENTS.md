@@ -52,8 +52,8 @@ is `RELEASING.md`.
 
 - `zig build test` runs tests, `zig fmt --check`, and ziglint.
 - `just parity` compares the evaluated environment against the installed
-  direnv across eight fixtures, in `test/parity.bats`. A change to escaping, diffing, or the stdlib
-  must keep it green.
+  direnv in `test/parity.bats`, including the fish exports evaluated by fish.
+  A change to escaping, diffing, or the stdlib must keep it green.
 - `zig build --cache-poison=disallowed` must pass.
 - `ZIRENV_TIMING=1 zirenv export zsh` prints per-phase microseconds to stderr
   (config, find, load, emit). `load` is the bash child; the rest is zirenv.
