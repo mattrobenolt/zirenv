@@ -215,8 +215,13 @@ fn readLibs(gpa: Allocator, io: Io, config: *const Config) Allocator.Error![]con
 
     var iterator = dir.iterate();
     while (iterator.next(io) catch return libs.toOwnedSlice(gpa)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".sh")) continue;
+        if (!std.mem.endsWith(u8, entry.name, ".sh")) continue;
         const path = try Io.Dir.path.join(gpa, &.{ lib_dir, entry.name });
+        // Home-manager installs a shim as `lib/flake-env.sh` pointing into the
+        // nix store. The iterator reports the link, not its target, so stat
+        // through it before deciding this is a library.
+        const stat = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+        if (stat.kind != .file) continue;
         const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch continue;
         try libs.append(gpa, text);
     }
@@ -298,6 +303,34 @@ test "an rc that dispatches through layout keeps every layout" {
     defer testing.allocator.free(script);
     try testing.expect(std.mem.find(u8, script, "layout_node() {") != null);
     try testing.expect(std.mem.find(u8, script, "layout_python() {") != null);
+}
+
+test "a symlinked lib is read through the link" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "lib");
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = "target.sh",
+        .data = "use_flake() { export FROM_SHIM=1; }\n",
+    });
+    try tmp.dir.symLink(testing.io, "../target.sh", "lib/flake-env.sh", .{});
+
+    var env: Env = .init(gpa);
+    defer env.deinit();
+    try env.put("HOME", "/tmp");
+    try env.put("DIRENV_CONFIG", try std.fmt.allocPrint(
+        gpa,
+        ".zig-cache/tmp/{s}",
+        .{tmp.sub_path[0..]},
+    ));
+    const config = try Config.init(gpa, testing.io, &env, "/bin/direnv");
+
+    const libs = try readLibs(gpa, testing.io, &config);
+    try testing.expectEqual(@as(usize, 1), libs.len);
+    try testing.expect(std.mem.find(u8, libs[0], "FROM_SHIM") != null);
 }
 
 /// Builds a script in an arena, the way a command allocates for its lifetime.
