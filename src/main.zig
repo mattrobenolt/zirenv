@@ -358,7 +358,7 @@ fn loadRc(
 
     if (!config.hide_env_diff) {
         const shown: EnvDiff = try .build(gpa, previous, new_env);
-        try logDiff(gpa, &shown);
+        try logDiff(gpa, config, &shown);
     }
     if (outcome.failed) print("direnv: error loading {s}\n", .{rc.path});
 
@@ -632,13 +632,47 @@ fn exists(io: Io, path: []const u8) bool {
 }
 
 /// The `+A ~B -C` line direnv prints above the prompt after a reload.
-fn logDiff(gpa: Allocator, diff: *const EnvDiff) !void {
-    _ = gpa;
+/// The `direnv: export +FOO ~PATH` line, shaped like direnv's: added, then
+/// removed, then changed, each group sorted by name, and `DIRENV_` internals
+/// dropped. Silenced by an empty log format or a `^$` filter, the same two
+/// switches direnv's `logStatus` answers to.
+fn logDiff(gpa: Allocator, config: *const Config, diff: *const EnvDiff) !void {
     if (!diff.any()) return;
-    // The full indicator line is cosmetic; the expensive part is knowing what
-    // changed, which the caller already does. Keep it quiet when the config
-    // silences logs.
-    return;
+    const format = config.effectiveLogFormat();
+    if (format.len == 0) return;
+
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (parts.items) |part| gpa.free(part);
+        parts.deinit(gpa);
+    }
+    for (diff.prev.keys()) |key| {
+        if (isDirenvKey(key)) continue;
+        if (diff.next.get(key) != null) continue;
+        try parts.append(gpa, try std.fmt.allocPrint(gpa, "-{s}", .{key}));
+    }
+    for (diff.next.keys()) |key| {
+        if (isDirenvKey(key)) continue;
+        const sigil: u8 = if (diff.prev.get(key) != null) '~' else '+';
+        try parts.append(gpa, try std.fmt.allocPrint(gpa, "{c}{s}", .{ sigil, key }));
+    }
+    std.mem.sort([]const u8, parts.items, {}, lessThan);
+
+    const joined = try mem.join(gpa, " ", parts.items);
+    defer gpa.free(joined);
+    if (mem.indexOf(u8, format, "%s")) |at| {
+        print("{s}export {s}{s}\n", .{ format[0..at], joined, format[at + 2 ..] });
+    } else {
+        print("{s}\n", .{format});
+    }
+}
+
+fn isDirenvKey(key: []const u8) bool {
+    return mem.startsWith(u8, key, "DIRENV_");
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return mem.lessThan(u8, a, b);
 }
 
 // ---------------------------------------------------------------------------

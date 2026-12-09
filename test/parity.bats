@@ -150,3 +150,28 @@ check_forms() {
   [ "$status" -eq 0 ]
   [[ $output == *"is taking a while to execute"* ]]
 }
+
+@test "the log lines match direnv's" {
+  dir=$BATS_TEST_TMPDIR/logs
+  mkdir -p "$dir"
+  printf 'export ADDED=1\nunset GONE\n' >"$dir/.envrc"
+  theirs=$( ( cd "$dir" && clean "$home" OLDVAR=x "$DIRENV" export bash 2>&1 >/dev/null ) )
+  ours=$( ( cd "$dir" && clean "$home" OLDVAR=x "$ZIRENV" export bash 2>&1 >/dev/null ) )
+  if [[ $theirs != "$ours" ]]; then
+    printf 'direnv: %s\nzirenv: %s\n' "$theirs" "$ours" >&2
+    return 1
+  fi
+}
+
+@test "hide_env_diff keeps the loading line and drops the summary" {
+  dir=$BATS_TEST_TMPDIR/quiet
+  mkdir -p "$dir"
+  printf 'export QUIET=1\n' >"$dir/.envrc"
+  printf '[global]\nhide_env_diff = true\n[whitelist]\nprefix = ["/"]\n' \
+    >"$home/.config/direnv/direnv.toml"
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    bash -c "cd '$dir' && '$ZIRENV' export bash 2>&1 >/dev/null"
+  [ "$status" -eq 0 ]
+  [[ $output == *"loading"* ]]
+  [[ $output != *"export +"* ]]
+}

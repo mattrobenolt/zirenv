@@ -98,7 +98,7 @@ functions. The environment comes back through bash's own `export -p` into a
 temporary file, parsed by `src/declare.zig`.
 
 `src/scan.zig` reads the rc before bash starts. A one-line `export FOO=bar`
-names nothing the stdlib defines, so bash gets a ten-line bootstrap instead of
+names nothing the stdlib defines, so bash gets a short bootstrap instead of
 44 KB of stdlib. An rc that calls `PATH_add` gets `PATH_add` and the functions
 it calls, not all 66. `eval`, `source`, `use`, `layout`, and the helpers that
 read another file (`source_env`, `dotenv`, `direnv_load`) force the full stdlib
@@ -168,8 +168,6 @@ version from `build.zig.zon`.
 - `hook` and `export` support bash and zsh, and `export json` works. fish,
   pwsh, tcsh, elvish, murex, vim, gha, systemd, and gzenv are absent.
   `hook fish` and `export fish` fail with `UnknownShell`.
-- zirenv does not print the `direnv: export +FOO ~PATH` summary that direnv
-  shows after a load. `hide_env_diff` has no effect.
 - `DIRENV_DIFF` is a versioned base64 blob of this project's before-and-after
   maps (`src/EnvDiff.zig`), not direnv's gzenv.
 - `dump` writes bash's `declare -x` block, or a flat JSON object for

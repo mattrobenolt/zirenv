@@ -13,14 +13,14 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
-const Env = std.process.Environ.Map;
+const process = std.process;
 const Config = @import("Config.zig");
 const declare = @import("declare.zig");
 const shell = @import("shell.zig");
 const scan = @import("scan.zig");
 
 pub const Outcome = struct {
-    env: Env,
+    env: process.Environ.Map,
     /// The rc exited non-zero. The environment it produced is still returned,
     /// because direnv delivers the diff anyway: retrying on every prompt is
     /// worse than a half-applied environment.
@@ -39,7 +39,7 @@ pub fn run(
     config: *const Config,
     rc_path: []const u8,
     rc_contents: []const u8,
-    previous: Env,
+    previous: process.Environ.Map,
 ) Error!Outcome {
     const dump_path = try tempPath(gpa, io);
     defer Io.Dir.cwd().deleteFile(io, dump_path) catch |err| switch (err) {
@@ -73,7 +73,7 @@ pub fn run(
         rc_path,
         rc_dir,
     };
-    var child = std.process.spawn(io, .{
+    var child = process.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = config.work_dir },
         .environ_map = &child_env,
@@ -148,6 +148,13 @@ fn buildScript(
 
 const bootstrap_script =
     \\exec 1>&2
+    \\log_status() {
+    \\  [[ -n ${DIRENV_LOG_FORMAT-} ]] || return 0
+    \\  if [[ -n ${DIRENV_LOG_FILTER-} ]] && ! [[ $* =~ $DIRENV_LOG_FILTER ]]; then
+    \\    return 0
+    \\  fi
+    \\  builtin printf "${DIRENV_LOG_FORMAT}\n" "$*" >&2
+    \\}
     \\__direnv_dump() {
     \\  local ret=$?
     \\  export -p >"${DIRENV_EXPORT_FILE:?}"
@@ -155,7 +162,13 @@ const bootstrap_script =
     \\  exit "$ret"
     \\}
     \\trap __direnv_dump EXIT
-    \\cd -- "$2" && . "$1"
+    \\cd -- "$2" || exit
+    \\__rc=$1
+    \\if [[ -n ${HOME-} && $__rc == "$HOME"/* ]]; then
+    \\  __rc="~/${__rc#"$HOME"/}"
+    \\fi
+    \\log_status "loading $__rc"
+    \\. "$1"
     \\
 ;
 
@@ -257,6 +270,8 @@ test "a plain rc gets the bootstrap, not the stdlib" {
     try testing.expect(mem.find(u8, script, "use_flake") == null);
     try testing.expect(mem.find(u8, script, "__direnv_dump") != null);
     try testing.expect(mem.find(u8, script, "cd -- \"$2\"") != null);
+    // A plain rc still says what it is loading, as direnv does.
+    try testing.expect(mem.find(u8, script, "log_status \"loading $__rc\"") != null);
 }
 
 test "a strict rc gets errexit before anything else" {
@@ -270,7 +285,7 @@ test "a .env file always gets the full stdlib" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const allocator = arena.allocator();
-    var env: Env = .init(allocator);
+    var env: process.Environ.Map = .init(allocator);
     var config: Config = try testConfig(allocator, testing.io, &env);
     const script = try buildScript(allocator, &config, "/repo/.env", "A=1\n", &.{}, true);
     try testing.expect(mem.endsWith(u8, script, "__main__ dotenv \"$1\"\n"));
@@ -319,14 +334,14 @@ test "a symlinked lib is read through the link" {
     });
     try tmp.dir.symLink(testing.io, "../target.sh", "lib/flake-env.sh", .{});
 
-    var env: Env = .init(gpa);
+    var env: process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("HOME", "/tmp");
     try env.put("DIRENV_CONFIG", try gpa.print(
         ".zig-cache/tmp/{s}",
         .{tmp.sub_path[0..]},
     ));
-    const config = try Config.init(gpa, testing.io, &env, "/bin/direnv");
+    const config: Config = try .init(gpa, testing.io, &env, "/bin/direnv");
 
     const libs = try readLibs(gpa, testing.io, &config);
     try testing.expectEqual(@as(usize, 1), libs.len);
@@ -338,14 +353,14 @@ fn scriptFor(rc_contents: []const u8, strict_env: bool) ![]const u8 {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
-    var env: Env = .init(gpa);
+    var env: process.Environ.Map = .init(gpa);
     var config: Config = try testConfig(gpa, testing.io, &env);
     config.strict_env = strict_env;
     const script = try buildScript(gpa, &config, "/repo/.envrc", rc_contents, &.{}, true);
     return testing.allocator.dupe(u8, script);
 }
 
-fn testConfig(gpa: Allocator, io: Io, env: *Env) !Config {
+fn testConfig(gpa: Allocator, io: Io, env: *process.Environ.Map) !Config {
     try env.put("HOME", "/tmp");
-    return Config.init(gpa, io, env, "/bin/direnv");
+    return .init(gpa, io, env, "/bin/direnv");
 }
