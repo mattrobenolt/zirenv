@@ -39,8 +39,12 @@
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
               (zig-bin.fromBuildZon ./build.zig.zon).complete
+              actionlint
+              direnv
               hyperfine
               just
+              pinact
+              zsh
             ];
           };
         };

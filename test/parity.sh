@@ -19,7 +19,13 @@ fi
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
-base_path=/run/current-system/sw/bin:/usr/bin:/bin
+# The fixtures run with an empty environment, so this is the PATH both tools
+# see. NixOS keeps its system profile here; Ubuntu and macOS do not have it.
+if [[ -d /run/current-system/sw/bin ]]; then
+  base_path=/run/current-system/sw/bin:/usr/bin:/bin
+else
+  base_path=/usr/bin:/bin
+fi
 failures=0
 
 clean() {
