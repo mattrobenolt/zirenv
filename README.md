@@ -180,6 +180,9 @@ version from `build.zig.zon`.
 - `help` ignores its `SHOW_PRIVATE` argument. Private commands such as
   `apply_dump`, `show_dump`, and `watch` run if you name them, but the usage
   text never lists them.
+- Fish's `direnv_fish_mode` is not implemented. direnv's opt-in modes move the
+  export to `fish_preexec` so the prompt draws before the environment changes;
+  zirenv always exports on `fish_prompt`, the default.
 - `warn_timeout` has one-second resolution on macOS and millisecond resolution
   on Linux. direnv is millisecond everywhere.
 
