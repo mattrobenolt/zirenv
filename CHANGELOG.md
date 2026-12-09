@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `warn_timeout` works. `[global] warn_timeout` and `DIRENV_WARN_TIMEOUT` take
+  Go durations, a slow activation prints one line while it runs, and `status`
+  prints the value.
+- A load prints direnv's `direnv: export +FOO -BAR ~PATH` summary, and the
+  bootstrap behind a plain rc prints `direnv: loading <rc>`. `hide_env_diff`,
+  `log_format`, and a `^$` `log_filter` silence the summary the way direnv
+  does.
+- fish: `export fish` and `hook fish`, lazy like the other two shells. The
+  parity suite evaluates both tools' fish exports in fish and compares the
+  environments.
+
 ## 0.1.0
 
 - First working replacement: `hook`, `export`, `allow`/`deny`, `status`,
