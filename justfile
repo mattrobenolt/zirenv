@@ -25,6 +25,12 @@ bench *ARGS:
     zig build -Doptimize=fast -p zig-out/fast
     ZIRENV=$PWD/zig-out/fast/bin/zirenv ./bench/bench.sh {{ ARGS }}
 
+[doc("Check the prompt hook's decisions in bash and zsh")]
+[group("test")]
+hook:
+    zig build -Doptimize=fast -p zig-out/fast
+    ./test/hook.sh $PWD/zig-out/fast/bin/zirenv
+
 [doc("Compare this build against the installed direnv, directory by directory")]
 [group("test")]
 parity *ARGS:
@@ -33,7 +39,7 @@ parity *ARGS:
 
 [doc("The gate: tests in both modes, and parity")]
 [group("ci")]
-check: test test-release-safe parity
+check: test test-release-safe hook parity
 
 [doc("Run this tree's binary. Arguments pass through: `just run hook zsh`")]
 [group("dev")]

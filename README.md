@@ -1,212 +1,190 @@
 # zirenv
 
-A `direnv` replacement that costs nothing when nothing changed. Zig, one
-dependency, and a prompt path that does not fork.
+direnv rewritten in Zig, for bash and zsh. It runs the same `.envrc` files and
+uses the same allow store, so a repository direnv already allowed stays
+allowed.
 
-The Go original forks a process on every prompt to discover that the directory
-did not change. This one answers that question with shell builtins and `stat`,
-and only runs when the answer is yes. An activation is one `bash` child instead
-of six processes, because the stdlib is embedded and the environment comes back
-through `export -p` rather than a JSON round trip.
+direnv's hook starts a Go binary before every prompt to find out whether
+anything changed. zirenv answers that with shell builtins and `stat`, and runs
+the binary only when the directory moved or a watched file changed. An
+activation is that binary plus one `bash` child. direnv's is six processes,
+four of them direnv calling itself.
 
-Drop-in for the commands a zsh or bash user actually invokes: `hook`, `export`
-(including `json`), `allow`, `deny`, `status` (including `--json`), `reload`,
-`prune`, `edit`, `exec`, `stdlib`, `version`, `log`, `dump`, `show_dump`,
-`apply_dump`, `dotenv`, `fetchurl`, `watch`, `watch-list`, `watch-print`,
-`current`, `check-required`.
+These direnv commands are implemented:
+
+- Commands you type: `hook`, `allow`, `deny`, `edit`, `exec`, `reload`,
+  `prune`, `status` (with `--json`), `version`.
+- Commands shell code calls: `export` (with `json`), `stdlib`, `dotenv`,
+  `fetchurl`, `check-required`, `dump`, `show_dump`, `apply_dump`, `watch`,
+  `watch-list`, `watch-print`, `current`, `log`.
 
 ## Numbers
 
-Against direnv 2.38.2, on the same `.envrc`. The two platforms differ mostly
-in what one process costs, so both are listed.
-
-Linux, aarch64 (an EC2 instance, where a bare process costs about 0.6 ms):
-
-| operation | direnv | zirenv | |
-| --- | --- | --- | --- |
-| one process, `version` | 1.5 ms | 0.4 ms | 3.8x |
-| activation, one-line `.envrc` | 15.7 ms | 2.6 ms | 5.9x |
-| activation, `PATH_add` | 17.3 ms | 8.1 ms | 2.1x |
-| activation, real `use flake` repo | 56.0 ms | 28.2 ms | 2.0x |
-| `export` when it does run, nothing changed | 1.7 ms | 0.4 ms | 3.8x |
-| prompt, nothing changed | 1.69 ms | 0.0134 ms | 126x |
-| peak RSS, one process | 9.5 MiB | 4.8 MiB | |
-
-macOS, arm64 (`just bench` on a laptop, where a process costs about 10 ms):
+direnv 2.38.2 against zirenv on an EC2 instance (Linux, aarch64), where a bare
+process costs about 0.56 ms. `just bench` runs every row; both tools use the
+same `.envrc`.
 
 | operation | direnv | zirenv | |
 | --- | --- | --- | --- |
-| one process, `version` | 10.6 ms | 9.9 ms | 1.1x |
-| activation, one-line `.envrc` | 85.0 ms | 20.6 ms | 4.1x |
-| activation, `PATH_add` | 87.9 ms | 75.8 ms | 1.2x |
-| `export` when it does run, nothing changed | 10.9 ms | 9.7 ms | 1.1x |
-| prompt, nothing changed | 12.07 ms | 0.0172 ms | 702x |
-| peak RSS, one process | 9.7 MiB | 1.7 MiB | |
+| prompt, nothing changed | 1.69 ms | 0.013 ms | 132x |
+| `export`, nothing changed | 1.7 ms | 0.5 ms | 3.4x |
+| activation, one-line `.envrc` | 15.9 ms | 2.7 ms | 5.8x |
+| activation, `use flake` repository | 29.8 ms | 13.2 ms | 2.3x |
 
-On macOS a bare process costs about 10 ms, and both tools pay it, so every row
-measured as "one invocation" collapses toward that number. What survives is
-process count: an activation goes from six processes to two, which is the 4x on
-a plain rc. `PATH_add` is the weak row on both platforms, because both tools
-parse the same 44 KB of stdlib and that parse is not the part zirenv improved.
+The prompt row is the one that matters, because it happens on every Enter. The
+rest only happens when you change directory.
 
-The prompt is where the design pays for itself. direnv's hook forks on every
-Enter, so a prompt costs a whole process; zirenv's answers with `[[ -nt ]]`.
-That gap grows with the cost of a process, which is why it is 126x here and
-702x on a Mac.
+On the `use flake` repository both tools export the same 96 variables; a `diff`
+of the two exports is empty.
 
-On the flake repo (96 variables after activation) the resulting environment is
-byte-identical to direnv's, checked by diffing the two exports.
+What one process costs dominates every row measured as one invocation, and that
+number belongs to the machine, not to either tool. Run `just bench` on the
+machine you care about.
 
-Reproduce it:
+Hyperfine times both binaries in one run for every row except the prompt.
+zirenv's side of the prompt is a shell function, not a process, so
+`bench/prompt.zsh` times what each hook does with zsh's clock.
 
 ```sh
-just bench --flake ~/code/cpuid-zig   # or any repo that runs `use flake`
+just bench                               # all rows but the flake one
+just bench --flake path/to/flake-repo    # adds the use flake row
 ```
 
-Hyperfine owns each comparison: both binaries are commands in one run, so the
-table, the statistics, and the `Nx faster` line are hyperfine's, not a script's.
-The prompt is the exception, because zirenv's hook is a shell function and
-direnv's is a fork; `bench/prompt.zsh` times both with the shell's clock and
-labels the result for what it is.
+## The prompt hook
 
-Run it on each machine. `fork` and process startup cost far more here than on
-macOS, so the absolute numbers and some of the ratios move, even though the
-design does not.
-
-The prompt row is the one that matters. It runs on every Enter, and it is now
-two `stat` calls in the shell instead of a Go binary.
-
-## How the prompt gets cheap
-
-`direnv hook zsh` emits a hook whose first act is a shell function:
+The hook runs `zirenv export zsh` only when `__direnv_stale` returns 0. The
+function uses builtins and `stat`, never a process.
 
 ```zsh
-[[ -n $DIRENV_STAMP && $PWD -ef ${DIRENV_DIR#-} ]] || return 0
-for entry in ${(f)DIRENV_WATCHES_TEXT}; do
-  +*) [[ -e ${entry#+} && ${entry#+} -nt $DIRENV_STAMP ]] && return 0 ;;
-  -*) [[ -e ${entry#-} ]] && return 0 ;;
-esac
+__direnv_stale() {
+  [[ -n $DIRENV_STAMP && $PWD == "$DIRENV_PWD" ]] || return 0
+  local entry
+  for entry in ${(f)DIRENV_WATCHES_TEXT}; do
+    [[ -n $entry ]] || continue
+    case $entry in
+      +*) [[ ! -e ${entry#+} || ${entry#+} -nt $DIRENV_STAMP ]] && return 0 ;;
+      -*) [[ -e ${entry#-} ]] && return 0 ;;
+    esac
+  done
+  return 1
+}
 ```
 
-`DIRENV_WATCHES_TEXT` records each watched file with a `+` when it existed at
-activation and a `-` when it did not, so a deleted file, a created `.env`, and
-an edited `.envrc` all trigger a reload exactly once. The stamp file's mtime is
-the moment the activation finished. Nothing is forked to compare them. `-ef`
-compares the directory by inode, so a shell whose `PWD` is a symlink does not
-look stale on every prompt.
+`DIRENV_PWD` is the directory where the binary last checked the environment.
+When the shell has moved, the hook runs the binary, which decides whether a
+different `.envrc` applies and records the new directory. A `cd` costs one
+run; every prompt after it costs the function above. The check is on the
+directory itself, so a project subdirectory uses the loaded `.envrc` without
+running anything.
 
-`DIRENV_WATCHES` carries the same list in direnv's own encoding,
-base64(zlib(JSON)), because `lib/*.sh` decoders such as flake-env and
-nix-direnv read it. Both encodings are written on every activation, and both
-are accepted on input.
+`DIRENV_STAMP` is a file whose mtime is the end of the last activation.
+`DIRENV_WATCHES_TEXT` lists each watched file with `+` when it existed then and
+`-` when it did not. A `+` file is stale when it is missing or newer than the
+stamp. A `-` file is stale when it appears. The list holds the `.envrc` itself
+and an absent entry for every `.envrc` between the shell and the loaded one, so
+a nearer `.envrc` created while the shell stands still triggers a reload.
 
-The binary makes the same decision with `stat` when it does run, so a `cd`
-inside a project that changes nothing produces no output and no exports.
+zirenv also writes `DIRENV_WATCHES`, the same list in direnv's format: JSON,
+zlib, base64url. flake-env and nix-direnv read that variable. The hook reads the
+text form because a shell cannot inflate zlib with builtins.
 
 ## Activation
 
-One `bash -c` child. The stdlib is spliced into the script text, not fetched by
-`eval "$(direnv stdlib)"`; `log_status` and `watch_file` are shell builtins
-rather than subprocesses; the environment comes back through bash's own
-`export -p` into a file the parent reads. The parser for that output is
-`src/declare.zig`, with tests for every quoting form bash emits.
+An activation runs the `.envrc` in one `bash -c` child. direnv calls back into
+its own binary from inside bash for the stdlib, the watch list, the log line,
+and the environment dump, and each of those is a process. zirenv puts the
+stdlib in the script text, and `log_status` and `watch_file` are bash
+functions. The environment comes back through bash's own `export -p` into a
+temporary file, parsed by `src/declare.zig`.
 
-Before that, `src/scan.zig` reads the rc and asks whether it names anything the
-44 KB stdlib or any `lib/*.sh` defines. A one-line `export FOO=bar` names
-nothing, so bash parses a ten-line bootstrap instead of two libraries; the
-activation drops from 7.5 ms to 3.2 ms. An rc that calls `PATH_add` or
-`use flake` gets the full stdlib, because the scan found the name. The scan is
-conservative: `eval`, `source`, and the helpers that read another file
-(`source_env`, `dotenv`, `direnv_load`) count as "load everything", since the
-file they read was never scanned.
+`src/scan.zig` reads the rc before bash starts. A one-line `export FOO=bar`
+names nothing the stdlib defines, so bash gets a ten-line bootstrap instead of
+44 KB of stdlib. An rc that calls `PATH_add` gets `PATH_add` and the functions
+it calls, not all 66. `eval`, `source`, `use`, `layout`, and the helpers that
+read another file (`source_env`, `dotenv`, `direnv_load`) force the full stdlib
+and every `lib/*.sh`, because the file they read was never scanned.
 
-The allow store is byte-compatible with direnv: same SHA-256 of the path and
-contents under `$XDG_DATA_HOME/direnv/allow`. A repository already allowed by
-the Go tool stays allowed.
+The allow store is the same files direnv uses: the SHA-256 of the rc's absolute
+path and contents, under `$XDG_DATA_HOME/direnv/allow`.
 
 ## Install
 
 ```sh
-brew install --cask mattrobenolt/stuff/zirenv     # macOS, from a tagged release
-nix profile install github:mattrobenolt/zirenv    # macOS or Linux
+brew install --cask mattrobenolt/stuff/zirenv    # macOS
+nix profile install github:mattrobenolt/zirenv   # macOS or Linux
 ```
 
-Or build it:
+The cask exists from the first tagged release. The Nix package builds a static
+binary from the dependency hashes in `build.zig.zon.nix`.
+
+Build from source with Zig 0.17.1:
 
 ```sh
-zig build -Doptimize=fast
+zig build -Doptimize=fast    # writes zig-out/bin/zirenv
 ```
 
-The Nix package builds a static binary from the dependency hashes in
-`build.zig.zon.nix`, so it needs no network. Run `just zon2nix` after changing
-`build.zig.zon`.
+The hook embeds the absolute path of the binary, so install zirenv where it
+will stay before adding the hook to your shell config:
 
-The hook embeds the absolute path of the binary, so install it where it will
-live before adding `eval "$(zirenv hook zsh)"` to your shell config.
+```sh
+eval "$(zirenv hook zsh)"     # in ~/.zshrc
+eval "$(zirenv hook bash)"    # in ~/.bashrc
+```
 
 ## Replacing direnv
 
-Install the same binary under the name `direnv`:
+Link zirenv under the name `direnv`:
 
 ```sh
 ln -s "$(command -v zirenv)" ~/.local/bin/direnv
 ```
 
-Everything that shells out to `direnv` keeps working: the hook line in your
-rc file, `direnv allow`, `direnv status --json`, and the allow store, which is
-the same set of files under `$XDG_DATA_HOME/direnv/allow`. A repository that
-direnv already allowed stays allowed.
+If `~/.local/bin` comes before the real direnv in `PATH`, anything that calls
+`direnv` gets zirenv. The hook line in your shell config still works, as do
+`direnv allow` and editor plugins that read `direnv status --json`.
 
-Two things change, both internal. `DIRENV_DIFF` is this project's encoding, so
-a shell activated by direnv cannot hand its loaded environment to zirenv or the
-reverse; run one tool per session. And `direnv version` reports `2.38.2` either
-way, which is deliberate: `nix-direnv` refuses to run below `2.21.3`.
+Run one tool per shell session. The two tools encode `DIRENV_DIFF`
+differently, so neither can unload an environment the other loaded.
+
+## Version
+
+`zirenv version` and `zirenv --version` print `2.38.2`, the direnv release
+whose behavior zirenv implements. zirenv reports direnv's version because
+nix-direnv refuses to run unless the binary reports 2.21.3 or later.
+
+Bare `zirenv` and `zirenv help` print a banner that starts with
+`direnv v2.38.2 (zirenv vX.Y.Z)`. `zirenv version --build` prints zirenv's own
+version from `build.zig.zon`.
+
+## What is not there
+
+- `hook` and `export` support bash and zsh, and `export json` works. fish,
+  pwsh, tcsh, elvish, murex, vim, gha, systemd, and gzenv are absent.
+  `hook fish` and `export fish` fail with `UnknownShell`.
+- zirenv does not print the `direnv: export +FOO ~PATH` summary that direnv
+  shows after a load. `hide_env_diff` has no effect.
+- `DIRENV_DIFF` is a versioned base64 blob of this project's before-and-after
+  maps (`src/EnvDiff.zig`), not direnv's gzenv.
+- `dump` writes bash's `declare -x` block, or a flat JSON object for
+  `dump json`. `apply_dump` reads only that block, not direnv's gzenv blobs or
+  `export` statements.
+- `status --json` uses direnv's field names in the `config` and `state`
+  objects. direnv prints those fields sorted; zirenv prints them in struct
+  order.
+- `help` ignores its `SHOW_PRIVATE` argument. Private commands such as
+  `apply_dump`, `show_dump`, and `watch` run if you name them, but the usage
+  text never lists them.
+- zirenv accepts `warn_timeout` in `direnv.toml` and ignores it, because
+  unknown keys do not fail the parse. `status` does not print it.
 
 ## Development
 
 ```sh
-just check          # tests in two modes, parity against the installed direnv
-just bench          # the numbers above
+just check      # tests in debug and safe modes, then parity against the installed direnv
+just zon2nix    # regenerate build.zig.zon.nix after a change to build.zig.zon
 ```
-
-## Version
-
-`zirenv version` and `zirenv --version` print `2.38.2`: the direnv release
-whose behaviour this implements. nix-direnv refuses to activate an rc unless
-the binary claims at least 2.21.3, so reporting this project's own version
-would break every flake. Bare `zirenv` and `zirenv help` start with
-`direnv v2.38.2 (zirenv vX.Y.Z)`, and `zirenv version --build` prints `X.Y.Z`
-from `build.zig.zon`.
-
-## What is not there
-
-The command surface is smaller than direnv's, and some wire formats are this
-project's own.
-
-Shell formats: `hook` and `export` implement `bash` and `zsh`. `export json`
-writes the JSON object of names and values. `fish`, `pwsh`, `tcsh`, `elvish`,
-`murex`, `vim`, `gha`, `systemd`, and `gzenv` are absent, so `hook fish` and
-`export fish` fail with `UnknownShell`.
-
-Encoding and schema:
-
-- `DIRENV_DIFF` is a versioned base64 blob of this project's before/after maps
-  (`src/EnvDiff.zig`). It is not direnv's gzenv, so a shell activated by direnv
-  cannot hand its loaded environment to zirenv, or the reverse. The allow
-  store is compatible, so an already-allowed repository stays allowed.
-- `dump` writes bash's `declare -x` block by default, and a flat JSON object
-  for `dump json`. `apply_dump` reads that block. direnv's `export` statements
-  and gzenv blobs do not apply.
-- `status --json` is generated from this project's structs. The current field
-  names match direnv's `config` and `state` objects, but key order and future
-  fields are not a compatibility promise.
-- `help 1` accepts `SHOW_PRIVATE` and ignores it. The private commands
-  (`apply_dump`, `show_dump`, `watch`, ...) still run when named, but the usage
-  text never lists them.
-- `warn_timeout` is accepted in `direnv.toml` because unknown keys do not fail
-  the parse. It is not acted on, and `status` does not print it.
 
 ## License
 
-MIT. `src/stdlib.sh` is vendored from direnv (MIT) and patched; see
-`THIRD_PARTY.md` for what changed and why.
+MIT. `src/stdlib.sh` comes from direnv, also MIT, with patches.
+`THIRD_PARTY.md` lists what changed and why.

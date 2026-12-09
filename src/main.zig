@@ -233,16 +233,14 @@ fn cmdExport(
 
     const to_load = try Rc.findPath(gpa, io, config);
     const loaded_path = env.get("DIRENV_FILE");
-    const has_diff = getOr(env, "DIRENV_DIFF", "").len > 0;
-
-    if (to_load == null and loaded_path == null and !has_diff) {
-        // Nothing is loaded and nothing changed. The common case in a shell
-        // that is standing still is answered by the hook, not here.
-        return;
-    }
 
     if (to_load != null and loaded_path != null and std.mem.eql(u8, to_load.?, loaded_path.?)) {
-        if (!try reloadNeeded(gpa, io, env)) return;
+        if (!try reloadNeeded(gpa, io, env)) {
+            // The rc still applies; only the directory moved. Record where the
+            // shell is now so the hook stops forking here.
+            if (!as_json) try writePwd(gpa, out, config.work_dir, env);
+            return;
+        }
     }
 
     const previous = try revert(gpa, env);
@@ -404,6 +402,7 @@ fn unload(
     const entries = try absentRcWatches(gpa, config);
     const stamp = try watch.writeStamp(gpa, io, config.cache_dir, config.work_dir);
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{config.work_dir}));
+    try new_env.put("DIRENV_PWD", config.work_dir);
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, entries));
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, entries));
     try new_env.put("DIRENV_STAMP", stamp);
@@ -446,7 +445,8 @@ fn recordContext(
     const dir = Io.Dir.path.dirname(path) orelse "/";
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{dir}));
     try new_env.put("DIRENV_FILE", path);
-    const watched = normaliseWatches(gpa, io, config, new_env) catch
+    try new_env.put("DIRENV_PWD", config.work_dir);
+    const watched = normaliseWatches(gpa, io, config, new_env, dir) catch
         try absentRcWatches(gpa, config);
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, watched));
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, watched));
@@ -464,6 +464,7 @@ fn normaliseWatches(
     io: Io,
     config: *const Config,
     new_env: *process.Environ.Map,
+    rc_dir: []const u8,
 ) ![]watch.Entry {
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
@@ -472,7 +473,7 @@ fn normaliseWatches(
         new_env.get("DIRENV_WATCHES") orelse "",
     );
     if (inherited) |list| {
-        try appendResolved(gpa, io, config, &entries, list);
+        try appendResolved(gpa, io, rc_dir, &entries, list);
     } else {
         // Do not turn another tool's encoding into a file name. The rc will
         // rebuild the list below.
@@ -483,7 +484,7 @@ fn normaliseWatches(
         io,
         new_env.get("DIRENV_WATCHES_TEXT") orelse "",
     );
-    try appendResolved(gpa, io, config, &entries, text);
+    try appendResolved(gpa, io, rc_dir, &entries, text);
 
     // The rc itself is always watched, so editing it reloads.
     if (!hasPath(entries.items, new_env.get("DIRENV_FILE") orelse "")) {
@@ -491,15 +492,54 @@ fn normaliseWatches(
             try entries.append(gpa, .{ .path = rc_path, .existed = true });
         }
     }
+    try appendAncestorWatches(gpa, io, config, &entries, rc_dir);
     return entries.toOwnedSlice(gpa);
+}
+
+/// Records `<dir>/.envrc` (and `.env` when dotenv is on) for every directory
+/// between the shell and the rc. A nearer rc created while the shell stands
+/// still changes one of them from absent to present, which the hook notices.
+fn appendAncestorWatches(
+    gpa: Allocator,
+    io: Io,
+    config: *const Config,
+    entries: *std.ArrayList(watch.Entry),
+    rc_dir: []const u8,
+) !void {
+    var dir = config.work_dir;
+    while (!std.mem.eql(u8, dir, rc_dir) and !std.mem.eql(u8, dir, "/")) {
+        const rc = try Io.Dir.path.join(gpa, &.{ dir, ".envrc" });
+        if (!hasPath(entries.items, rc)) {
+            try entries.append(gpa, .{ .path = rc, .existed = exists(io, rc) });
+        }
+        if (config.load_dotenv) {
+            const env = try Io.Dir.path.join(gpa, &.{ dir, ".env" });
+            if (!hasPath(entries.items, env)) {
+                try entries.append(gpa, .{ .path = env, .existed = exists(io, env) });
+            }
+        }
+        dir = Io.Dir.path.dirname(dir) orelse "/";
+    }
+}
+
+/// Prints `export DIRENV_PWD=...` when the shell has moved. The hook compares
+/// this value instead of the rc's directory, because a subdirectory of the rc
+/// still has the same rc loaded.
+fn writePwd(gpa: Allocator, out: *Writer, pwd: []const u8, env: *process.Environ.Map) !void {
+    if (std.mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
+    const escaped = try shell.escape(gpa, pwd);
+    try out.print("export DIRENV_PWD={s};", .{escaped});
 }
 
 /// Resolves a relative watch against the work directory and stats it, so the
 /// hook and the blob carry the same absolute, existence-tagged entry.
+/// A relative watch is relative to the directory the rc ran in, which is the
+/// rc's own directory, not the shell's. `source_env` moves bash there, so
+/// `watch_file extra.txt` in a project subdirectory watches the right file.
 fn appendResolved(
     gpa: Allocator,
     io: Io,
-    config: *const Config,
+    rc_dir: []const u8,
     entries: *std.ArrayList(watch.Entry),
     list: []const watch.Entry,
 ) Allocator.Error!void {
@@ -507,7 +547,7 @@ fn appendResolved(
         const full = if (Io.Dir.path.isAbsolute(entry.path))
             entry.path
         else
-            try Io.Dir.path.join(gpa, &.{ config.work_dir, entry.path });
+            try Io.Dir.path.join(gpa, &.{ rc_dir, entry.path });
         if (findEntry(entries.items, full) != null) continue;
         try entries.append(gpa, .{ .path = full, .existed = exists(io, full) });
     }
