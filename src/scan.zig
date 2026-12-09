@@ -70,9 +70,6 @@ pub fn functions(gpa: Allocator, text: []const u8) Allocator.Error![]Function {
     return found.toOwnedSlice(gpa);
 }
 
-/// The file with only the functions reachable from `roots`, plus every line
-/// that is not inside a function. Definitions stay in their original order, so
-/// the result reads like a smaller copy of the file.
 /// One bit per function in the file. The stdlib is 66 functions, so the set
 /// fits in a stack value; a heap allocation here would be the only reason the
 /// emitter needs an allocator at all.
@@ -81,6 +78,9 @@ const Marks = std.bit_set.Static(marks_capacity);
 
 pub const ClosureError = Allocator.Error || error{TooManyFunctions};
 
+/// The file with only the functions reachable from `roots`, plus every line
+/// that is not inside a function. Definitions stay in their original order, so
+/// the result reads like a smaller copy of the file.
 pub fn emitClosure(
     gpa: Allocator,
     text: []const u8,
