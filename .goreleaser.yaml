@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# `git tag v0.1.0 && git push --tags` runs this through the release workflow.
+# It cross-compiles three targets with Zig, publishes the archives and their
+# checksums, and commits the cask to mattrobenolt/homebrew-stuff.
+#
+# `just check` before tagging is the rest of the release.
+
+version: 2
+
+project_name: zirenv
+
+builds:
+  - id: zirenv
+    builder: zig
+    binary: zirenv
+    targets:
+      - aarch64-macos
+      - x86_64-linux
+      - aarch64-linux
+    flags:
+      - -Doptimize=fast
+      - -Dcpu=baseline
+
+archives:
+  - id: default
+    ids:
+      - zirenv
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    formats:
+      - tar.gz
+
+checksum:
+  name_template: checksums.txt
+
+homebrew_casks:
+  - name: zirenv
+    homepage: https://github.com/mattrobenolt/zirenv
+    description: A direnv that costs nothing when nothing changed
+    binaries:
+      - zirenv
+    repository:
+      owner: mattrobenolt
+      name: homebrew-stuff
+      token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'

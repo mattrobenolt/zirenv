@@ -41,6 +41,13 @@ one argument and takes the destination from context.
 `DIRENV_EXPORT_FILE` may reach the user's shell; `DIRENV_EXPORT_FILE` is in the
 diff ignore list.
 
+## Releases
+
+Tagging is the release: `v*` runs GoReleaser in `.github/workflows/release.yml`,
+publishes the archives, and commits the cask to `mattrobenolt/homebrew-stuff`.
+Do not create or push a `v*` tag without Matt's explicit approval. The checklist
+is `RELEASING.md`.
+
 ## Verification
 
 - `zig build test` runs tests, `zig fmt --check`, and ziglint.

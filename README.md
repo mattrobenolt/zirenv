@@ -127,27 +127,47 @@ the Go tool stays allowed.
 ## Install
 
 ```sh
-nix run github:mattrobenolt/zirenv             # version and usage
-nix profile install github:mattrobenolt/zirenv
+brew install --cask mattrobenolt/stuff/zirenv     # macOS, from a tagged release
+nix profile install github:mattrobenolt/zirenv    # macOS or Linux
 ```
 
-The package builds a static binary from the dependency hashes in
-`build.zig.zon.nix`, so it needs no network. Run `just zon2nix` after changing
-`build.zig.zon`.
-
-## Building
+Or build it:
 
 ```sh
 zig build -Doptimize=fast
-just check
 ```
+
+The Nix package builds a static binary from the dependency hashes in
+`build.zig.zon.nix`, so it needs no network. Run `just zon2nix` after changing
+`build.zig.zon`.
 
 The hook embeds the absolute path of the binary, so install it where it will
 live before adding `eval "$(zirenv hook zsh)"` to your shell config.
 
-To replace direnv outright, install the same binary as `direnv`: the hook
-already carries the resolved path, so the name it was installed under is the
-name it reports and the name `allow` instructions mention.
+## Replacing direnv
+
+Install the same binary under the name `direnv`:
+
+```sh
+ln -s "$(command -v zirenv)" ~/.local/bin/direnv
+```
+
+Everything that shells out to `direnv` keeps working: the hook line in your
+rc file, `direnv allow`, `direnv status --json`, and the allow store, which is
+the same set of files under `$XDG_DATA_HOME/direnv/allow`. A repository that
+direnv already allowed stays allowed.
+
+Two things change, both internal. `DIRENV_DIFF` is this project's encoding, so
+a shell activated by direnv cannot hand its loaded environment to zirenv or the
+reverse; run one tool per session. And `direnv version` reports `2.38.2` either
+way, which is deliberate: `nix-direnv` refuses to run below `2.21.3`.
+
+## Development
+
+```sh
+just check          # tests in two modes, parity against the installed direnv
+just bench          # the numbers above
+```
 
 ## Version
 
@@ -185,11 +205,6 @@ Encoding and schema:
   text never lists them.
 - `warn_timeout` is accepted in `direnv.toml` because unknown keys do not fail
   the parse. It is not acted on, and `status` does not print it.
-
-The version split is deliberate. `version` and `--version` print `2.38.2`, the
-direnv release whose behaviour this implements, because nix-direnv refuses to
-run below 2.21.3. The usage banner adds `(zirenv vX.Y.Z)`, and
-`version --build` prints `X.Y.Z` from `build.zig.zon`.
 
 ## License
 
