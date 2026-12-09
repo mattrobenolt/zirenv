@@ -34,7 +34,7 @@ one argument and takes the destination from context.
 2. **An activation is one child.** Do not add a subprocess to the rc path:
    not for logging, not for watching, not for dumping the environment. The
    stdlib functions that used to call the binary are shell builtins now, and
-   `test/parity.sh` exists to catch a behaviour change when you touch them.
+   `test/parity.bats` exists to catch a behaviour change when you touch them.
 
 `DIRENV_STAMP`, `DIRENV_WATCHES`, `DIRENV_WATCHES_TEXT`, `DIRENV_EXPORT_FILE`,
 `DIRENV_LOG_FORMAT`, and `DIRENV_LOG_FILTER` are internal. Everything except
@@ -52,7 +52,7 @@ is `RELEASING.md`.
 
 - `zig build test` runs tests, `zig fmt --check`, and ziglint.
 - `just parity` compares the evaluated environment against the installed
-  direnv across eight fixtures. A change to escaping, diffing, or the stdlib
+  direnv across eight fixtures, in `test/parity.bats`. A change to escaping, diffing, or the stdlib
   must keep it green.
 - `zig build --cache-poison=disallowed` must pass.
 - `just package` builds the Nix derivation. `nix/package.nix` reads the

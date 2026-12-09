@@ -40,6 +40,7 @@
             packages = with pkgs; [
               (zig-bin.fromBuildZon ./build.zig.zon).complete
               actionlint
+              bats
               direnv
               hyperfine
               just

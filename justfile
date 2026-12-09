@@ -35,7 +35,7 @@ hook:
 [group("test")]
 parity *ARGS:
     zig build -Doptimize=fast -p zig-out/fast
-    ./test/parity.sh $PWD/zig-out/fast/bin/zirenv {{ ARGS }}
+    ZIRENV=$PWD/zig-out/fast/bin/zirenv bats {{ ARGS }} test/parity.bats
 
 [doc("The gate: tests in both modes, and parity")]
 [group("ci")]

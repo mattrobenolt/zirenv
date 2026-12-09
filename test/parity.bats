@@ -1,0 +1,141 @@
+#!/usr/bin/env bats
+# Compares zirenv against the direnv it replaces. Each test builds a fixture,
+# exports it with both binaries from the same clean environment, evaluates the
+# output in a fresh zsh, and compares the environments after dropping the
+# DIRENV_* bookkeeping, which is allowed to differ.
+
+bats_require_minimum_version 1.5.0
+
+load helper
+
+setup() {
+  home=$BATS_TEST_TMPDIR/home
+  new_home "$home"
+}
+
+@test "plain export" {
+  dir=$BATS_TEST_TMPDIR/plain
+  mkdir -p "$dir"
+  printf 'export FOO=bar\n' >"$dir/.envrc"
+  compare_envs "$dir" "$home"
+}
+
+@test "PATH_add" {
+  dir=$BATS_TEST_TMPDIR/path
+  mkdir -p "$dir/bin"
+  printf 'PATH_add bin\nexport OTHER=1\n' >"$dir/.envrc"
+  compare_envs "$dir" "$home"
+}
+
+@test "quoting hazards" {
+  dir=$BATS_TEST_TMPDIR/weird
+  mkdir -p "$dir"
+  cat >"$dir/.envrc" <<'ENVRC'
+export SPACE='a b'
+export QUOTE="it's \"quoted\""
+export NEWLINE=$'one\ntwo'
+export BACKSLASH='c:\path\to'
+export DOLLAR='$HOME is not expanded'
+export UTF8='héllo'
+export EMPTY=
+export TABS=$'a\tb'
+ENVRC
+  compare_envs "$dir" "$home"
+}
+
+@test "unset an inherited variable" {
+  dir=$BATS_TEST_TMPDIR/remove
+  mkdir -p "$dir"
+  printf 'unset REMOVE_ME\n' >"$dir/.envrc"
+  compare_envs "$dir" "$home" REMOVE_ME=here
+}
+
+@test "fifty variables" {
+  dir=$BATS_TEST_TMPDIR/many
+  mkdir -p "$dir"
+  for i in $(seq 1 50); do printf 'export MANY_%d=value_%d\n' "$i" "$i"; done >"$dir/.envrc"
+  compare_envs "$dir" "$home"
+}
+
+@test "source_env" {
+  dir=$BATS_TEST_TMPDIR/nested/sub
+  mkdir -p "$dir"
+  printf 'export NESTED=1\nexport NESTED_PATH=$PWD\n' >"$BATS_TEST_TMPDIR/nested/common.envrc"
+  printf 'source_env ../common.envrc\nexport SUB=2\n' >"$dir/.envrc"
+  compare_envs "$dir" "$home"
+}
+
+@test "a blocked rc records the directory and unloads cleanly" {
+  dir=$BATS_TEST_TMPDIR/blocked
+  mkdir -p "$dir"
+  printf 'export BLOCKED=1\n' >"$dir/.envrc"
+  # No direnv.toml under this config directory, so nothing is allowed.
+  compare_envs "$dir" "$home" DIRENV_CONFIG="$home/nocfg"
+}
+
+@test "leaving a directory restores the base environment" {
+  dir=$BATS_TEST_TMPDIR/plain
+  mkdir -p "$dir"
+  printf 'export FOO=bar\n' >"$dir/.envrc"
+  theirs=$(leaving_result "$DIRENV" "$dir" "$home")
+  ours=$(leaving_result "$ZIRENV" "$dir" "$home")
+  if [[ $theirs != "$ours" ]]; then
+    printf '%s\n' "$theirs" >"$BATS_TEST_TMPDIR/direnv.env"
+    printf '%s\n' "$ours" >"$BATS_TEST_TMPDIR/zirenv.env"
+    diff -u "$BATS_TEST_TMPDIR/direnv.env" "$BATS_TEST_TMPDIR/zirenv.env" >&2
+    return 1
+  fi
+}
+
+# direnv accepts three long flags with one dash, and strips a leading dash from
+# the shell name because `$0` is `-zsh` in a login shell. A parser that
+# classifies tokens before the command reads them gets both wrong.
+check_forms() {
+  local dir=$BATS_TEST_TMPDIR/proj
+  mkdir -p "$dir"
+  printf 'export FOO=bar\n' >"$dir/.envrc"
+  ( cd "$dir" && clean "$home" "$DIRENV" "$@" >/dev/null 2>&1 )
+  theirs=$?
+  ( cd "$dir" && clean "$home" "$ZIRENV" "$@" >/dev/null 2>&1 )
+  ours=$?
+  if [[ $theirs != "$ours" ]]; then
+    echo "direnv exits $theirs, zirenv exits $ours" >&2
+    return 1
+  fi
+}
+
+@test "cli: status -json" {
+  check_forms status -json
+}
+
+@test "cli: status --json" {
+  check_forms status --json
+}
+
+@test "cli: log -status" {
+  check_forms log -status message
+}
+
+@test "cli: log --error" {
+  check_forms log --error message
+}
+
+@test "cli: watch-print --null" {
+  check_forms watch-print --null
+}
+
+@test "cli: hook -zsh" {
+  check_forms hook -zsh
+}
+
+@test "cli: export -zsh" {
+  check_forms export -zsh
+}
+
+@test "cli: version" {
+  check_forms version
+}
+
+@test "cli: --version" {
+  check_forms --version
+}
