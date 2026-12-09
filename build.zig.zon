@@ -21,8 +21,8 @@
             .hash = "cli-0.4.0-nGM5m7AQAQCI1x9m-vfTPk0vwfkSxK2Es2NdViVU0wFS",
         },
         .stdx = .{
-            .url = "https://baskingspot.dev/stdx/v0.7.0.tar.gz",
-            .hash = "stdx-0.7.0-CcWegjd2EwBXWoLyHcyJ4DDyeDccHhV4B6IDieleNaUw",
+            .url = "git+https://github.com/baskingspot/stdx#867898c602105b2735ae48339d02f544eff361c6",
+            .hash = "stdx-0.8.0-CcWegsryFQCTHgyFdNyt0UL0bBTU84Gjnp92BrPVuaVL",
         },
         .compress = .{
             .url = "https://baskingspot.dev/compress/v0.4.0.tar.gz",

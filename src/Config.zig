@@ -11,7 +11,6 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
 const process = std.process;
-const warn = @import("warn.zig");
 
 const Config = @This();
 
@@ -23,8 +22,8 @@ cache_dir: []const u8,
 self_path: []const u8,
 bash_path: []const u8,
 hide_env_diff: bool,
-/// Milliseconds; 0 disables the warning.
-warn_timeout_ms: u64,
+/// Zero disables the warning.
+warn_timeout: stdx.time.Duration,
 disable_stdin: bool,
 strict_env: bool,
 load_dotenv: bool,
@@ -59,7 +58,7 @@ pub fn init(
         .self_path = self_path,
         .bash_path = env.get("DIRENV_BASH") orelse "bash",
         .hide_env_diff = false,
-        .warn_timeout_ms = 5000,
+        .warn_timeout = .fromSecondsComptime(5),
         .disable_stdin = false,
         .strict_env = false,
         .load_dotenv = false,
@@ -74,7 +73,7 @@ pub fn init(
     try config.readToml(gpa, io, home);
     // The environment wins over the file, as it does in direnv.
     if (env.get("DIRENV_WARN_TIMEOUT")) |value| {
-        if (warn.parseMs(value)) |ms| config.warn_timeout_ms = ms else |_| {}
+        if (stdx.time.Duration.parse(value)) |parsed| config.warn_timeout = parsed else |_| {}
     }
     config.whitelist_prefixes = try prefixMap(gpa, config.whitelist_prefix);
     return config;
@@ -138,7 +137,7 @@ fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u
     if (boolField(table, "load_dotenv")) |value| self.load_dotenv = value;
     if (boolField(table, "hide_env_diff")) |value| self.hide_env_diff = value;
     if (stringField(table, "warn_timeout")) |value| {
-        if (warn.parseMs(value)) |ms| self.warn_timeout_ms = ms else |_| {}
+        if (stdx.time.Duration.parse(value)) |parsed| self.warn_timeout = parsed else |_| {}
     }
     if (self.env.get("DIRENV_LOG_FORMAT") == null) {
         if (stringField(table, "log_format")) |value| {

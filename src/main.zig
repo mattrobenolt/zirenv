@@ -352,7 +352,7 @@ fn loadRc(
         "direnv: {s} is taking a while to execute. Use CTRL-C to give up.\n",
         .{rc.path},
     ) catch "";
-    var timer = warn.Timer.arm(warn_text, config.warn_timeout_ms);
+    var timer = warn.Timer.arm(warn_text, config.warn_timeout);
     defer timer.disarm();
 
     const outcome = try activate.run(gpa, io, config, rc.path, rc.contents, previous);
@@ -1491,7 +1491,9 @@ fn cmdStatus(
     try out.print("bash_path {s}\n", .{config.bash_path});
     try out.print("disable_stdin {}\n", .{config.disable_stdin});
     var duration_buffer: [32]u8 = undefined;
-    try out.print("warn_timeout {s}\n", .{warn.formatMs(config.warn_timeout_ms, &duration_buffer)});
+    var duration_writer: Writer = .fixed(&duration_buffer);
+    try config.warn_timeout.format(&duration_writer);
+    try out.print("warn_timeout {s}\n", .{duration_writer.buffered()});
     for (config.whitelist_prefix) |prefix| try out.print("whitelist.prefix {s}\n", .{prefix});
     try out.print("workdir {s}\n", .{config.work_dir});
     if (try Rc.find(gpa, io, config)) |rc| {

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `warn_timeout` parsing is `stdx.time.Duration.parse`, with stdx pinned to a
+  main-branch commit until it tags that work. The local parser is gone, and
+  `status` spells the duration with stdx's formatter (`1m`, not direnv's
+  `1m0s`).
+
 ## 0.2.0
 
 - `warn_timeout` works. `[global] warn_timeout` and `DIRENV_WARN_TIMEOUT` take
