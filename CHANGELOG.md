@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `warn_timeout` works. `[global] warn_timeout` and `DIRENV_WARN_TIMEOUT` take
   Go durations, a slow activation prints one line while it runs, and `status`

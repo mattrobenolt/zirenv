@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 #
-# `git tag v0.1.0 && git push --tags` runs this through the release workflow.
+# `git tag vX.Y.Z && git push origin vX.Y.Z` runs this through the release workflow.
 # It cross-compiles three targets with Zig, publishes the archives and their
 # checksums, and commits the cask to mattrobenolt/homebrew-stuff.
 #
