@@ -12,8 +12,9 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
-const Env = std.process.Environ.Map;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const process = std.process;
 
 const testing = std.testing;
 
@@ -28,19 +29,19 @@ const prefix = "declare -x ";
 /// prints it literally inside double quotes, so one record can span several
 /// lines. A continuation line is only accepted while a double-quoted value is
 /// still open; outside that, a line without the prefix is malformed.
-pub fn parse(gpa: Allocator, text: []const u8) Error!Env {
-    var env: Env = .init(gpa);
+pub fn parse(gpa: Allocator, text: []const u8) Error!process.Environ.Map {
+    var env: process.Environ.Map = .init(gpa);
     errdefer env.deinit();
 
     var record: std.ArrayList(u8) = .empty;
     defer record.deinit(gpa);
     var open = false;
 
-    var lines = std.mem.splitScalar(u8, text, '\n');
+    var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (!open) {
             if (line.len == 0) continue;
-            if (!std.mem.startsWith(u8, line, prefix)) return error.Malformed;
+            if (!mem.startsWith(u8, line, prefix)) return error.Malformed;
             record.clearRetainingCapacity();
             try record.appendSlice(gpa, line);
         } else {
@@ -58,7 +59,7 @@ pub fn parse(gpa: Allocator, text: []const u8) Error!Env {
 /// True when the value of a `declare -x NAME="...` record has not reached its
 /// closing quote yet. Only the double-quoted form can hold a literal newline.
 fn unterminatedDouble(record: []const u8) bool {
-    const equals = std.mem.findScalar(u8, record, '=') orelse return false;
+    const equals = mem.findScalar(u8, record, '=') orelse return false;
     const value = record[equals + 1 ..];
     if (value.len == 0 or value[0] != '"') return false;
     var index: usize = 1;
@@ -72,10 +73,10 @@ fn unterminatedDouble(record: []const u8) bool {
     return true;
 }
 
-fn parseLine(gpa: Allocator, line: []const u8, env: *Env) Error!void {
-    if (!std.mem.startsWith(u8, line, prefix)) return error.Malformed;
+fn parseLine(gpa: Allocator, line: []const u8, env: *process.Environ.Map) Error!void {
+    if (!mem.startsWith(u8, line, prefix)) return error.Malformed;
     const record = line[prefix.len..];
-    const equals = std.mem.findScalar(u8, record, '=') orelse return;
+    const equals = mem.findScalar(u8, record, '=') orelse return;
     const name = record[0..equals];
     if (name.len == 0) return error.Malformed;
 

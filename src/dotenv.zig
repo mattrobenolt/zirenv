@@ -7,8 +7,10 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
-const Env = std.process.Environ.Map;
+const mem = std.mem;
+const process = std.process;
+const Allocator = mem.Allocator;
+const Io = std.Io;
 
 const testing = std.testing;
 
@@ -23,13 +25,18 @@ const Pending = struct {
     quote: u8,
     body: std.ArrayList(u8),
 
-    fn feed(self: *Pending, gpa: Allocator, line: []const u8, env: *Env) Error!?void {
+    fn feed(
+        self: *Pending,
+        gpa: Allocator,
+        line: []const u8,
+        env: *process.Environ.Map,
+    ) Error!?void {
         try self.body.append(gpa, '\n');
         try self.body.appendSlice(gpa, line);
-        const trimmed = std.mem.trim(u8, line, " \t");
+        const trimmed = mem.trim(u8, line, " \t");
         if (trimmed.len == 0 or trimmed[trimmed.len - 1] != self.quote) return null;
         const full = self.body.items;
-        const close = std.mem.findScalarLast(u8, full, self.quote) orelse full.len;
+        const close = mem.findScalarLast(u8, full, self.quote) orelse full.len;
         const kind: Kind = if (self.quote == '"') .double else .single;
         try commit(gpa, self.key, full[0..close], kind, env);
         self.body.deinit(gpa);
@@ -37,14 +44,14 @@ const Pending = struct {
     }
 };
 
-pub fn parse(gpa: Allocator, text: []const u8) Error!Env {
-    var env: Env = .init(gpa);
+pub fn parse(gpa: Allocator, text: []const u8) Error!process.Environ.Map {
+    var env: process.Environ.Map = .init(gpa);
     errdefer env.deinit();
 
     var pending: ?Pending = null;
-    var lines = std.mem.splitScalar(u8, text, '\n');
+    var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
+        const line = mem.trimEnd(u8, raw, "\r");
         if (pending) |*value| {
             if (try value.feed(gpa, line, &env) != null) pending = null;
             continue;
@@ -60,18 +67,18 @@ pub fn parse(gpa: Allocator, text: []const u8) Error!Env {
 }
 
 fn startMultiline(gpa: Allocator, line: []const u8) Error!?Pending {
-    const trimmed = std.mem.trimStart(u8, line, " \t");
+    const trimmed = mem.trimStart(u8, line, " \t");
     if (trimmed.len > 0 and trimmed[0] == '#') return null;
-    const sep = std.mem.findAny(u8, line, "=:") orelse return null;
+    const sep = mem.findAny(u8, line, "=:") orelse return null;
     if (sep == 0 or sep + 1 >= line.len) return null;
-    const after = std.mem.trimStart(u8, line[sep + 1 ..], " \t");
+    const after = mem.trimStart(u8, line[sep + 1 ..], " \t");
     if (after.len == 0) return null;
     if ((after[0] != '"' and after[0] != '\'') or !unclosed(after)) return null;
 
     var body: std.ArrayList(u8) = .empty;
     try body.appendSlice(gpa, after[1..]);
     return .{
-        .key = std.mem.trim(u8, line[0..sep], " \t"),
+        .key = mem.trim(u8, line[0..sep], " \t"),
         .quote = after[0],
         .body = body,
     };
@@ -90,16 +97,16 @@ fn unclosed(value: []const u8) bool {
     return true;
 }
 
-fn parseLine(gpa: Allocator, raw: []const u8, env: *Env) Error!void {
-    const line = std.mem.trim(u8, raw, " \t");
+fn parseLine(gpa: Allocator, raw: []const u8, env: *process.Environ.Map) Error!void {
+    const line = mem.trim(u8, raw, " \t");
     if (line.len == 0 or line[0] == '#') return;
 
-    const body = if (std.mem.startsWith(u8, line, "export ")) line["export ".len..] else line;
-    const sep = std.mem.findAny(u8, body, "=:") orelse return error.InvalidLine;
-    const key = std.mem.trim(u8, body[0..sep], " \t");
+    const body = if (mem.startsWith(u8, line, "export ")) line["export ".len..] else line;
+    const sep = mem.findAny(u8, body, "=:") orelse return error.InvalidLine;
+    const key = mem.trim(u8, body[0..sep], " \t");
     if (key.len == 0) return error.InvalidLine;
 
-    const value = try classify(std.mem.trim(u8, body[sep + 1 ..], " \t"));
+    const value = try classify(mem.trim(u8, body[sep + 1 ..], " \t"));
     try commit(gpa, key, value.inner, value.kind, env);
 }
 
@@ -113,11 +120,17 @@ fn classify(value: []const u8) Error!Value {
     if (value.len > 0 and (value[0] == '"' or value[0] == '\'')) {
         return error.UnclosedValue;
     }
-    const cut = std.mem.findScalar(u8, value, '#') orelse value.len;
-    return .{ .kind = .plain, .inner = std.mem.trimEnd(u8, value[0..cut], " \t") };
+    const cut = mem.findScalar(u8, value, '#') orelse value.len;
+    return .{ .kind = .plain, .inner = mem.trimEnd(u8, value[0..cut], " \t") };
 }
 
-fn commit(gpa: Allocator, key: []const u8, inner: []const u8, kind: Kind, env: *Env) Error!void {
+fn commit(
+    gpa: Allocator,
+    key: []const u8,
+    inner: []const u8,
+    kind: Kind,
+    env: *process.Environ.Map,
+) Error!void {
     const value = switch (kind) {
         .single => try gpa.dupe(u8, inner),
         .double => blk: {
@@ -131,11 +144,11 @@ fn commit(gpa: Allocator, key: []const u8, inner: []const u8, kind: Kind, env: *
     try env.put(key, value);
 }
 
-fn put(out: *std.Io.Writer.Allocating, byte: u8) Allocator.Error!void {
+fn put(out: *Io.Writer.Allocating, byte: u8) Allocator.Error!void {
     out.writer.writeByte(byte) catch return error.OutOfMemory;
 }
 
-fn putAll(out: *std.Io.Writer.Allocating, bytes: []const u8) Allocator.Error!void {
+fn putAll(out: *Io.Writer.Allocating, bytes: []const u8) Allocator.Error!void {
     out.writer.writeAll(bytes) catch return error.OutOfMemory;
 }
 
@@ -143,7 +156,7 @@ fn putAll(out: *std.Io.Writer.Allocating, bytes: []const u8) Allocator.Error!voi
 /// disappears. `\$` is left for the expansion pass, which turns it back into a
 /// literal dollar.
 fn unescape(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
-    var out: std.Io.Writer.Allocating = .init(gpa);
+    var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     var index: usize = 0;
     while (index < text.len) : (index += 1) {
@@ -167,8 +180,12 @@ fn unescape(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
 
 /// `$NAME`, `${NAME}`, and `${NAME:-fallback}`. A backslash before the dollar
 /// keeps it literal.
-fn expand(gpa: Allocator, text: []const u8, env: *Env) Allocator.Error![]u8 {
-    var out: std.Io.Writer.Allocating = .init(gpa);
+fn expand(
+    gpa: Allocator,
+    text: []const u8,
+    env: *process.Environ.Map,
+) Allocator.Error![]u8 {
+    var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
     var index: usize = 0;
     while (index < text.len) {
@@ -197,7 +214,7 @@ fn expand(gpa: Allocator, text: []const u8, env: *Env) Allocator.Error![]u8 {
 
 fn nameEnd(text: []const u8, start: usize) usize {
     if (start < text.len and text[start] == '{') {
-        const close = std.mem.findScalarPos(u8, text, start, '}') orelse return start;
+        const close = mem.findScalarPos(u8, text, start, '}') orelse return start;
         return close + 1;
     }
     var index = start;
@@ -207,10 +224,10 @@ fn nameEnd(text: []const u8, start: usize) usize {
     return index;
 }
 
-fn resolve(token: []const u8, env: *Env) []const u8 {
+fn resolve(token: []const u8, env: *process.Environ.Map) []const u8 {
     const braced = token.len > 0 and token[0] == '{';
     const body = if (braced and token.len >= 2) token[1 .. token.len - 1] else token;
-    if (std.mem.find(u8, body, ":-")) |sep| {
+    if (mem.find(u8, body, ":-")) |sep| {
         const name = body[0..sep];
         const fallback = body[sep + 2 ..];
         const found = env.get(name) orelse "";

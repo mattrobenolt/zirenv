@@ -10,11 +10,13 @@ pub fn build(b: *std.Build) void {
     const toml = b.dependency("toml", .{ .target = target, .optimize = optimize });
     const cli = b.dependency("cli", .{ .target = target, .optimize = optimize });
     const stdx = b.dependency("stdx", .{ .target = target, .optimize = optimize });
+    const compress = b.dependency("compress", .{ .target = target, .optimize = optimize });
 
     const imports: []const std.Build.Module.Import = &.{
         .{ .name = "toml", .module = toml.module("toml") },
         .{ .name = "cli", .module = cli.module("cli") },
         .{ .name = "stdx", .module = stdx.module("stdx") },
+        .{ .name = "compress", .module = compress.module("compress") },
     };
 
     const exe_mod = b.createModule(.{

@@ -24,6 +24,10 @@
             .url = "https://baskingspot.dev/stdx/v0.7.0.tar.gz",
             .hash = "stdx-0.7.0-CcWegjd2EwBXWoLyHcyJ4DDyeDccHhV4B6IDieleNaUw",
         },
+        .compress = .{
+            .url = "https://baskingspot.dev/compress/v0.4.0.tar.gz",
+            .hash = "compress-0.4.0-VxR1WnphPACdWf7g-MHTuia3HdkBRgnfD60TsKhyZXSR",
+        },
     },
     .paths = .{
         "build.zig",

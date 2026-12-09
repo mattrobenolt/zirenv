@@ -8,7 +8,8 @@ const std = @import("std");
 const stdx = @import("stdx");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const print = std.debug.print;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Io = std.Io;
 const Writer = Io.Writer;
 const testing = std.testing;
@@ -65,9 +66,9 @@ pub fn main(init: process.Init) !void {
 /// direnv accepts `-json`, `-status`, and `-error` as long options with one
 /// dash. The cursor reads those as short clusters, so rewrite them first.
 fn spelling(token: []const u8) []const u8 {
-    if (std.mem.eql(u8, token, "-json")) return "--json";
-    if (std.mem.eql(u8, token, "-status")) return "--status";
-    if (std.mem.eql(u8, token, "-error")) return "--error";
+    if (mem.eql(u8, token, "-json")) return "--json";
+    if (mem.eql(u8, token, "-status")) return "--status";
+    if (mem.eql(u8, token, "-error")) return "--error";
     // direnv strips a leading dash from the shell name, because `$0` is
     // `-zsh` in a login shell. The cursor would read `-zsh` as three short
     // flags and reject it before the command sees the name.
@@ -225,7 +226,7 @@ fn cmdExport(
 ) !void {
     const target = try firstPositional(cursor) orelse "";
     // `export json` is not a shell, but editors and other tools read it.
-    const as_json = std.mem.eql(u8, target, "json");
+    const as_json = mem.eql(u8, target, "json");
     const kind = shellOrJson(target) orelse return error.UnknownShell;
     if (env.get("DIRENV_DISABLE")) |value| {
         if (isTrue(value)) return;
@@ -234,7 +235,7 @@ fn cmdExport(
     const to_load = try Rc.findPath(gpa, io, config);
     const loaded_path = env.get("DIRENV_FILE");
 
-    if (to_load != null and loaded_path != null and std.mem.eql(u8, to_load.?, loaded_path.?)) {
+    if (to_load != null and loaded_path != null and mem.eql(u8, to_load.?, loaded_path.?)) {
         if (!try reloadNeeded(gpa, io, env)) {
             // The rc still applies; only the directory moved. Record where the
             // shell is now so the hook stops forking here.
@@ -346,7 +347,7 @@ fn writeJsonExport(gpa: Allocator, out: *Writer, diff: *const EnvDiff) !void {
             count += 1;
         }
     }
-    std.mem.sort([]const u8, names[0..count], {}, sortedLessThan);
+    mem.sort([]const u8, names[0..count], {}, sortedLessThan);
 
     try out.writeAll("{\n");
     for (names[0..count], 0..) |key, index| {
@@ -392,7 +393,7 @@ fn unload(
     var index: usize = 0;
     while (index < new_env.count()) {
         const key = new_env.keys()[index];
-        if (std.mem.startsWith(u8, key, "DIRENV_")) {
+        if (mem.startsWith(u8, key, "DIRENV_")) {
             _ = new_env.orderedRemove(key);
             continue;
         }
@@ -426,7 +427,7 @@ fn absentRcWatches(gpa: Allocator, config: *const Config) ![]watch.Entry {
             });
         }
         const parent = Io.Dir.path.dirname(dir) orelse break;
-        if (std.mem.eql(u8, parent, dir)) break;
+        if (mem.eql(u8, parent, dir)) break;
         dir = parent;
     }
     return entries.toOwnedSlice(gpa);
@@ -507,7 +508,7 @@ fn appendAncestorWatches(
     rc_dir: []const u8,
 ) !void {
     var dir = config.work_dir;
-    while (!std.mem.eql(u8, dir, rc_dir) and !std.mem.eql(u8, dir, "/")) {
+    while (!mem.eql(u8, dir, rc_dir) and !mem.eql(u8, dir, "/")) {
         const rc = try Io.Dir.path.join(gpa, &.{ dir, ".envrc" });
         if (!hasPath(entries.items, rc)) {
             try entries.append(gpa, .{ .path = rc, .existed = exists(io, rc) });
@@ -549,7 +550,7 @@ fn writePwd(
     env: *process.Environ.Map,
 ) !void {
     const pwd = shellPwd(io, config);
-    if (std.mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
+    if (mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
     const escaped = try shell.escape(gpa, pwd);
     try out.print("export DIRENV_PWD={s};", .{escaped});
 }
@@ -578,14 +579,14 @@ fn appendResolved(
 
 fn findEntry(entries: []const watch.Entry, path: []const u8) ?*const watch.Entry {
     for (entries) |*entry| {
-        if (std.mem.eql(u8, entry.path, path)) return entry;
+        if (mem.eql(u8, entry.path, path)) return entry;
     }
     return null;
 }
 
 fn hasPath(entries: []const watch.Entry, path: []const u8) bool {
     for (entries) |entry| {
-        if (std.mem.eql(u8, entry.path, path)) return true;
+        if (mem.eql(u8, entry.path, path)) return true;
     }
     return false;
 }
@@ -620,7 +621,7 @@ fn cmdDump(
     out: *Writer,
 ) !void {
     const format = try firstPositional(cursor) orelse "";
-    const json = std.mem.eql(u8, format, "json");
+    const json = mem.eql(u8, format, "json");
 
     const second = try firstPositional(cursor);
     const target = if (second != null and second.?.len > 0) second.? else null;
@@ -640,7 +641,7 @@ fn writeDump(gpa: Allocator, env: *process.Environ.Map, json: bool, out: *Writer
     const names = try gpa.alloc([]const u8, env.count());
     defer gpa.free(names);
     for (env.keys(), 0..) |key, index| names[index] = key;
-    std.mem.sort([]const u8, names, {}, sortedLessThan);
+    mem.sort([]const u8, names, {}, sortedLessThan);
 
     if (json) try out.writeByte('{');
     for (names, 0..) |key, index| {
@@ -835,11 +836,11 @@ fn cmdWatchList(
     );
     try appendEntries(gpa, &entries, plain);
 
-    var lines = std.mem.splitScalar(u8, text, '\n');
+    var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0) continue;
-        const space = std.mem.findScalar(u8, line, ' ') orelse continue;
-        const path = std.mem.trim(u8, line[space + 1 ..], " \t\r");
+        const space = mem.findScalar(u8, line, ' ') orelse continue;
+        const path = mem.trim(u8, line[space + 1 ..], " \t\r");
         if (path.len == 0) continue;
         try entries.append(gpa, .{ .path = path, .existed = true });
     }
@@ -871,7 +872,7 @@ fn cmdCurrent(gpa: Allocator, io: Io, env: *process.Environ.Map, cursor: *cli.Ar
     );
     try appendEntries(gpa, &entries, text);
     for (entries.items) |entry| {
-        if (!std.mem.eql(u8, entry.path, path)) continue;
+        if (!mem.eql(u8, entry.path, path)) continue;
         const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch process.exit(1);
         if (stat.mtime.nanoseconds > stamp.nanoseconds) process.exit(1);
         return;
@@ -1003,7 +1004,7 @@ fn cmdFetchurl(
 /// The store is named by the hash's hex bytes, which avoids `+/=` in a path.
 /// Only SHA-256 is supported, so the decoded size is fixed.
 fn casName(gpa: Allocator, sri: []const u8) ![]const u8 {
-    const dash = std.mem.findScalar(u8, sri, '-') orelse return error.InvalidArguments;
+    const dash = mem.findScalar(u8, sri, '-') orelse return error.InvalidArguments;
     const payload = sri[dash + 1 ..];
     if (payload.len != 44) return error.InvalidArguments;
 
@@ -1054,7 +1055,7 @@ fn cmdEdit(
 }
 
 fn sortedLessThan(_: void, left: []const u8, right: []const u8) bool {
-    return std.mem.lessThan(u8, left, right);
+    return mem.lessThan(u8, left, right);
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,8 +1088,8 @@ fn cmdVersion(cursor: *cli.Args, out: *Writer) !void {
 }
 
 fn atLeast(have: []const u8, want: []const u8) bool {
-    var have_parts = std.mem.splitScalar(u8, have, '.');
-    var want_parts = std.mem.splitScalar(u8, want, '.');
+    var have_parts = mem.splitScalar(u8, have, '.');
+    var want_parts = mem.splitScalar(u8, want, '.');
     while (true) {
         const have_part = have_parts.next();
         const want_part = want_parts.next();
@@ -1119,7 +1120,7 @@ fn cmdHook(gpa: Allocator, self_path: []const u8, cursor: *cli.Args, out: *Write
 
 fn cmdStdlib(gpa: Allocator, self_path: []const u8, out: *Writer) !void {
     const escaped = try shell.escape(gpa, self_path);
-    const rendered = try std.mem.replaceOwned(u8, gpa, stdlib, "__DIRENV_SELF__", escaped);
+    const rendered = try mem.replaceOwned(u8, gpa, stdlib, "__DIRENV_SELF__", escaped);
     try out.writeAll(rendered);
     try out.writeByte('\n');
 }
@@ -1183,7 +1184,7 @@ fn cmdCheckRequired(
 
     var missing: std.ArrayList([]const u8) = .empty;
     for (paths) |relative| {
-        if (Io.Dir.path.isAbsolute(relative) or std.mem.find(u8, relative, "..") != null) {
+        if (Io.Dir.path.isAbsolute(relative) or mem.find(u8, relative, "..") != null) {
             try rejectRequired(gpa, out, "path must be relative and inside the rc directory");
             return;
         }
@@ -1236,7 +1237,7 @@ fn allowRequired(gpa: Allocator, io: Io, config: *const Config, rc_path: []const
         else => return error.AllowFailed,
     };
 
-    var paths = std.mem.splitScalar(u8, required, ':');
+    var paths = mem.splitScalar(u8, required, ':');
     while (paths.next()) |relative| {
         if (relative.len == 0) continue;
         const absolute_path = try Io.Dir.path.join(gpa, &.{ rc_dir, relative });
@@ -1297,7 +1298,7 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
             gpa,
             .limited(1 << 20),
         ) catch continue;
-        const rc_path = std.mem.trim(u8, body, " \t\r\n");
+        const rc_path = mem.trim(u8, body, " \t\r\n");
         if (rc_path.len == 0) continue;
 
         // A missing rc, or an rc whose contents changed under the same path,
@@ -1307,7 +1308,7 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
             continue;
         }
         const current = Rc.contentsHash(gpa, io, rc_path) catch continue;
-        if (!std.mem.eql(u8, current, entry.name)) {
+        if (!mem.eql(u8, current, entry.name)) {
             Io.Dir.cwd().deleteFile(io, entry_path) catch continue;
         }
     }
@@ -1433,15 +1434,15 @@ fn getOr(env: *process.Environ.Map, key: []const u8, fallback: []const u8) []con
 
 /// `json` is not a shell, but it is a valid export target.
 fn shellOrJson(target: []const u8) ?shell.Kind {
-    if (std.mem.eql(u8, target, "json")) return .bash;
+    if (mem.eql(u8, target, "json")) return .bash;
     return shell.Kind.detect(target);
 }
 
 fn isTrue(value: []const u8) bool {
-    return std.mem.eql(u8, value, "1") or
-        std.mem.eql(u8, value, "true") or
-        std.mem.eql(u8, value, "yes") or
-        std.mem.eql(u8, value, "on");
+    return mem.eql(u8, value, "1") or
+        mem.eql(u8, value, "true") or
+        mem.eql(u8, value, "yes") or
+        mem.eql(u8, value, "on");
 }
 
 fn help(out: *Writer) !void {
@@ -1508,8 +1509,8 @@ test "the usage banner names the compatibility and build versions" {
         .{version},
     );
     defer testing.allocator.free(expected);
-    try testing.expect(std.mem.startsWith(u8, out.written(), expected));
-    try testing.expect(std.mem.find(u8, out.written(), "Usage: direnv COMMAND") != null);
+    try testing.expect(mem.startsWith(u8, out.written(), expected));
+    try testing.expect(mem.find(u8, out.written(), "Usage: direnv COMMAND") != null);
 }
 
 test "version stays machine parseable" {

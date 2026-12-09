@@ -10,7 +10,8 @@
 const std = @import("std");
 const stdx = @import("stdx");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Env = std.process.Environ.Map;
 const Writer = std.Io.Writer;
 const Reader = std.Io.Reader;
@@ -41,14 +42,14 @@ pub fn build(gpa: Allocator, before: Env, after: Env) Allocator.Error!EnvDiff {
     for (before.keys(), before.values()) |key, value| {
         if (ignored(key)) continue;
         const now = after.get(key);
-        if (now == null or !std.mem.eql(u8, now.?, value)) {
+        if (now == null or !mem.eql(u8, now.?, value)) {
             try diff.prev.put(key, value);
         }
     }
     for (after.keys(), after.values()) |key, value| {
         if (ignored(key)) continue;
         const then = before.get(key);
-        if (then == null or !std.mem.eql(u8, then.?, value)) {
+        if (then == null or !mem.eql(u8, then.?, value)) {
             try diff.next.put(key, value);
         }
     }
@@ -177,8 +178,8 @@ const ignored_table = std.StaticStringMap(void).initComptime(.{
 /// A name whose value says nothing about the directory, or a function export
 /// that belongs to one shell and not the other.
 pub fn ignored(key: []const u8) bool {
-    if (std.mem.startsWith(u8, key, "__fish")) return true;
-    if (std.mem.startsWith(u8, key, "BASH_FUNC_")) return true;
+    if (mem.startsWith(u8, key, "__fish")) return true;
+    if (mem.startsWith(u8, key, "BASH_FUNC_")) return true;
     return ignored_table.has(key);
 }
 

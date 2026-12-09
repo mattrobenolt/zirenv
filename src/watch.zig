@@ -18,8 +18,10 @@
 
 const std = @import("std");
 const stdx = @import("stdx");
+const zlib = @import("compress").zlib;
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Io = std.Io;
 const Writer = Io.Writer;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -56,25 +58,16 @@ pub fn renderBlob(gpa: Allocator, io: Io, entries: []const Entry) Allocator.Erro
     defer json.deinit();
     writeWireJson(io, &json.writer, entries) catch return error.OutOfMemory;
 
-    var compressed: Writer.Allocating = try .initCapacity(gpa, 4096);
-    defer compressed.deinit();
-
-    const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
-    defer gpa.free(window);
-    const compressor = try gpa.create(std.compress.flate.Compress);
-    defer gpa.destroy(compressor);
-    compressor.* = std.compress.flate.Compress.init(
-        &compressed.writer,
-        window,
-        .zlib,
-        .fastest,
-    ) catch return error.OutOfMemory;
-    compressor.writer.writeAll(json.written()) catch return error.OutOfMemory;
-    compressor.finish() catch return error.OutOfMemory;
+    // baskingspot/compress's zlib, at its default level 1: the stream stays
+    // RFC 1950, so direnv and every `lib/*.sh` decoder still read it.
+    const source = json.written();
+    const target = try gpa.alloc(u8, zlib.encode.maxCompressedLength(source.len));
+    defer gpa.free(target);
+    const size = zlib.encode.compress(source, target, .{}) catch return error.OutOfMemory;
 
     const codec = stdx.base64.url_safe;
-    const encoded = try gpa.alloc(u8, codec.encodedLen(compressed.written().len));
-    _ = codec.encode(encoded, compressed.written());
+    const encoded = try gpa.alloc(u8, codec.encodedLen(size));
+    _ = codec.encode(encoded, target[0..size]);
     return encoded;
 }
 
@@ -120,14 +113,14 @@ pub const BlobError = Allocator.Error || error{ NotBlob, InvalidBlob };
 /// path list that contains what looks like a blob path. The caller warns and
 /// rebuilds instead of inventing a file name from another tool's encoding.
 pub fn parseInherited(gpa: Allocator, io: Io, text: []const u8) Allocator.Error!?[]Entry {
-    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    const trimmed = mem.trim(u8, text, " \t\r\n");
     if (trimmed.len == 0) {
         const none = try gpa.alloc(Entry, 0);
         return none;
     }
     if (looksLikeBlob(trimmed)) {
         return decodeBlob(gpa, trimmed) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
+            error.OutOfMemory => error.OutOfMemory,
             error.NotBlob, error.InvalidBlob => null,
         };
     }
@@ -155,7 +148,8 @@ pub fn decodeBlob(gpa: Allocator, text: []const u8) BlobError![]Entry {
     // The limit is the same one a dump uses. A watch list that inflates past
     // it is not one of ours.
     var input: Io.Reader = .fixed(compressed);
-    var inflate: std.compress.flate.Decompress = .init(&input, .zlib, &.{});
+    var window: zlib.Reader.Buffer = undefined;
+    var inflate: zlib.Reader = .init(&input, &window, null);
     const json = inflate.reader.allocRemaining(gpa, .limited(4 << 20)) catch
         return error.InvalidBlob;
     defer gpa.free(json);
@@ -206,7 +200,7 @@ fn parseList(gpa: Allocator, io: Io, text: []const u8) Allocator.Error!?[]Entry 
     var entries: std.ArrayList(Entry) = .empty;
     errdefer entries.deinit(gpa);
 
-    var lines = std.mem.splitScalar(u8, text, '\n');
+    var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0) continue;
         const marked: ?bool = switch (line[0]) {

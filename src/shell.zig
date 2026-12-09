@@ -8,7 +8,8 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Io = std.Io;
 const Writer = Io.Writer;
 const EnvDiff = @import("EnvDiff.zig");
@@ -179,7 +180,7 @@ pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const Env
             count += 1;
         }
     }
-    std.mem.sort([]const u8, names[0..count], {}, lessThan);
+    mem.sort([]const u8, names[0..count], {}, lessThan);
 
     for (names[0..count]) |key| {
         if (diff.next.get(key)) |value| {
@@ -194,7 +195,7 @@ pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const Env
 }
 
 fn lessThan(_: void, left: []const u8, right: []const u8) bool {
-    return std.mem.lessThan(u8, left, right);
+    return mem.lessThan(u8, left, right);
 }
 
 /// The hook is evaluated once in the shell's rc file. Two jobs: run the export
@@ -213,7 +214,7 @@ pub fn hook(gpa: Allocator, kind: Kind, self_path: []const u8) Allocator.Error![
     };
     // A marker, not a format string: the hook is full of `${...}`, and every
     // brace would need doubling.
-    const at = std.mem.find(u8, template, self_marker).?;
+    const at = mem.find(u8, template, self_marker).?;
     var allocating: Writer.Allocating = .init(gpa);
     defer allocating.deinit();
     allocating.writer.writeAll(template[0..at]) catch return error.OutOfMemory;

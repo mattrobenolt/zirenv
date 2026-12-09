@@ -7,7 +7,8 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Io = std.Io;
 const Config = @import("Config.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -104,7 +105,7 @@ pub fn status(self: *const Rc, io: Io) AllowStatus {
     if (exists(io, self.allow_path)) return .allowed;
 
     for (self.config.whitelist_exact) |exact| {
-        if (std.mem.eql(u8, exact, self.path)) return .allowed;
+        if (mem.eql(u8, exact, self.path)) return .allowed;
     }
     if (self.config.whitelist_prefixes.getLongestPrefix(self.path) != null) return .allowed;
     return .not_allowed;
@@ -158,7 +159,7 @@ fn findUp(
             if (isFile(io, candidate)) return candidate;
         }
         const parent = Io.Dir.path.dirname(dir) orelse return null;
-        if (std.mem.eql(u8, parent, dir)) return null;
+        if (mem.eql(u8, parent, dir)) return null;
         dir = parent;
     }
 }

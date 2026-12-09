@@ -9,7 +9,8 @@
 const std = @import("std");
 const stdlib_source = @import("stdlib.zig").text;
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
 const Env = std.process.Environ.Map;
@@ -110,7 +111,7 @@ fn buildScript(
     libs: []const []const u8,
     skip_libs: bool,
 ) ![]const u8 {
-    const is_dotenv = std.mem.eql(u8, Io.Dir.path.basename(rc_path), ".env");
+    const is_dotenv = mem.eql(u8, Io.Dir.path.basename(rc_path), ".env");
     const prelude = if (config.strict_env) "set -euo pipefail\n" else "";
 
     var body: []const u8 = stdlib_source;
@@ -132,7 +133,7 @@ fn buildScript(
     // process. The path inside it is escaped once, here.
     const escaped_self = try shell.escape(gpa, config.self_path);
     defer gpa.free(escaped_self);
-    const rendered = try std.mem.replaceOwned(
+    const rendered = try mem.replaceOwned(
         u8,
         gpa,
         body,
@@ -215,7 +216,7 @@ fn readLibs(gpa: Allocator, io: Io, config: *const Config) Allocator.Error![]con
 
     var iterator = dir.iterate();
     while (iterator.next(io) catch return libs.toOwnedSlice(gpa)) |entry| {
-        if (!std.mem.endsWith(u8, entry.name, ".sh")) continue;
+        if (!mem.endsWith(u8, entry.name, ".sh")) continue;
         const path = try Io.Dir.path.join(gpa, &.{ lib_dir, entry.name });
         // Home-manager installs a shim as `lib/flake-env.sh` pointing into the
         // nix store. The iterator reports the link, not its target, so stat
@@ -253,15 +254,15 @@ fn tempPath(gpa: Allocator, io: Io) Allocator.Error![]const u8 {
 test "a plain rc gets the bootstrap, not the stdlib" {
     const script = try scriptFor("export FOO=bar\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(std.mem.find(u8, script, "use_flake") == null);
-    try testing.expect(std.mem.find(u8, script, "__direnv_dump") != null);
-    try testing.expect(std.mem.find(u8, script, "cd -- \"$2\"") != null);
+    try testing.expect(mem.find(u8, script, "use_flake") == null);
+    try testing.expect(mem.find(u8, script, "__direnv_dump") != null);
+    try testing.expect(mem.find(u8, script, "cd -- \"$2\"") != null);
 }
 
 test "a strict rc gets errexit before anything else" {
     const script = try scriptFor("export A=1\n", true);
     defer testing.allocator.free(script);
-    try testing.expect(std.mem.startsWith(u8, script, "set -euo pipefail\n"));
+    try testing.expect(mem.startsWith(u8, script, "set -euo pipefail\n"));
 }
 
 test "a .env file always gets the full stdlib" {
@@ -272,37 +273,37 @@ test "a .env file always gets the full stdlib" {
     var env: Env = .init(allocator);
     var config: Config = try testConfig(allocator, testing.io, &env);
     const script = try buildScript(allocator, &config, "/repo/.env", "A=1\n", &.{}, true);
-    try testing.expect(std.mem.endsWith(u8, script, "__main__ dotenv \"$1\"\n"));
+    try testing.expect(mem.endsWith(u8, script, "__main__ dotenv \"$1\"\n"));
 }
 
 test "an rc that calls a stdlib function gets only what it reaches" {
     const script = try scriptFor("PATH_add bin\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(std.mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
-    try testing.expect(std.mem.find(u8, script, "PATH_add() {") != null);
-    try testing.expect(std.mem.find(u8, script, "expand_path() {") != null);
+    try testing.expect(mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
+    try testing.expect(mem.find(u8, script, "PATH_add() {") != null);
+    try testing.expect(mem.find(u8, script, "expand_path() {") != null);
     // 45.8 KB is the whole library; this rc reaches a twelfth of it.
     try testing.expect(script.len < 12000);
-    try testing.expect(std.mem.find(u8, script, "use_flake") == null);
+    try testing.expect(mem.find(u8, script, "use_flake") == null);
 }
 
 test "an rc that reads another file gets the full stdlib" {
     const script = try scriptFor("source_env_if_exists .envrc.local\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(std.mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
+    try testing.expect(mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
 }
 
 test "an rc that dispatches through use keeps the dispatched function" {
     const script = try scriptFor("use flake /repo\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(std.mem.find(u8, script, "use_flake() {") != null);
+    try testing.expect(mem.find(u8, script, "use_flake() {") != null);
 }
 
 test "an rc that dispatches through layout keeps every layout" {
     const script = try scriptFor("layout node\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(std.mem.find(u8, script, "layout_node() {") != null);
-    try testing.expect(std.mem.find(u8, script, "layout_python() {") != null);
+    try testing.expect(mem.find(u8, script, "layout_node() {") != null);
+    try testing.expect(mem.find(u8, script, "layout_python() {") != null);
 }
 
 test "a symlinked lib is read through the link" {
@@ -329,7 +330,7 @@ test "a symlinked lib is read through the link" {
 
     const libs = try readLibs(gpa, testing.io, &config);
     try testing.expectEqual(@as(usize, 1), libs.len);
-    try testing.expect(std.mem.find(u8, libs[0], "FROM_SHIM") != null);
+    try testing.expect(mem.find(u8, libs[0], "FROM_SHIM") != null);
 }
 
 /// Builds a script in an arena, the way a command allocates for its lifetime.

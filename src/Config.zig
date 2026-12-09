@@ -7,13 +7,14 @@ const std = @import("std");
 const stdx = @import("stdx");
 const toml = @import("toml");
 const assert = std.debug.assert;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const Io = std.Io;
-const Env = std.process.Environ.Map;
+const process = std.process;
 
 const Config = @This();
 
-env: *const Env,
+env: *const process.Environ.Map,
 work_dir: []const u8,
 conf_dir: []const u8,
 data_dir: []const u8,
@@ -37,10 +38,10 @@ const default_log_format = "direnv: %s";
 pub fn init(
     gpa: Allocator,
     io: Io,
-    env: *const Env,
+    env: *const process.Environ.Map,
     self_path: []const u8,
-) (Allocator.Error || std.process.CurrentPathAllocError || error{DuplicateWhitelistPrefix})!Config {
-    const work_dir = try std.process.currentPathAlloc(io, gpa);
+) (Allocator.Error || process.CurrentPathAllocError || error{DuplicateWhitelistPrefix})!Config {
+    const work_dir = try process.currentPathAlloc(io, gpa);
     const home = env.get("HOME") orelse "";
     const conf_dir = try configDir(gpa, env, home);
     const data_dir = try dataDir(gpa, env, home);
@@ -60,7 +61,7 @@ pub fn init(
         .load_dotenv = false,
         .log_format = default_log_format,
         .log_filter = null,
-        .log_color = !std.mem.eql(u8, env.get("TERM") orelse "", "dumb"),
+        .log_color = !mem.eql(u8, env.get("TERM") orelse "", "dumb"),
         .whitelist_prefix = &.{},
         .whitelist_prefixes = emptyPrefixMap(),
         .whitelist_exact = &.{},
@@ -93,7 +94,7 @@ pub fn allowedRequiredDir(self: *const Config, gpa: Allocator) Allocator.Error![
 /// filter that can be decided here without a regex engine.
 pub fn effectiveLogFormat(self: *const Config) []const u8 {
     if (self.log_filter) |filter| {
-        if (std.mem.eql(u8, filter, "^$")) return "";
+        if (mem.eql(u8, filter, "^$")) return "";
     }
     return self.log_format;
 }
@@ -130,7 +131,7 @@ fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u
     if (boolField(table, "hide_env_diff")) |value| self.hide_env_diff = value;
     if (self.env.get("DIRENV_LOG_FORMAT") == null) {
         if (stringField(table, "log_format")) |value| {
-            self.log_format = if (std.mem.eql(u8, value, "-")) "" else value;
+            self.log_format = if (mem.eql(u8, value, "-")) "" else value;
         }
     }
     if (stringField(table, "log_filter")) |value| self.log_filter = value;
@@ -161,8 +162,8 @@ fn applyWhitelist(self: *Config, gpa: Allocator, root: toml.Table, home: []const
                 else => continue,
             };
             const expanded = try expandTilde(gpa, text, home);
-            const with_rc = if (std.mem.endsWith(u8, expanded, "/.envrc") or
-                std.mem.endsWith(u8, expanded, "/.env"))
+            const with_rc = if (mem.endsWith(u8, expanded, "/.envrc") or
+                mem.endsWith(u8, expanded, "/.env"))
                 expanded
             else
                 try Io.Dir.path.join(gpa, &.{ expanded, ".envrc" });
@@ -190,7 +191,7 @@ fn emptyPrefixMap() stdx.prefix_map.Map(void) {
 }
 
 fn expandTilde(gpa: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
-    if (!std.mem.startsWith(u8, path, "~/")) return path;
+    if (!mem.startsWith(u8, path, "~/")) return path;
     return Io.Dir.path.join(gpa, &.{ home, path[2..] });
 }
 
@@ -226,18 +227,18 @@ fn arrayField(table: toml.Table, key: []const u8) ?[]toml.Value {
     };
 }
 
-fn configDir(gpa: Allocator, env: *const Env, home: []const u8) Allocator.Error![]const u8 {
+fn configDir(gpa: Allocator, env: *const process.Environ.Map, home: []const u8) Allocator.Error![]const u8 {
     if (env.get("DIRENV_CONFIG")) |dir| return dir;
     if (env.get("XDG_CONFIG_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".config", "direnv" });
 }
 
-fn dataDir(gpa: Allocator, env: *const Env, home: []const u8) Allocator.Error![]const u8 {
+fn dataDir(gpa: Allocator, env: *const process.Environ.Map, home: []const u8) Allocator.Error![]const u8 {
     if (env.get("XDG_DATA_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".local", "share", "direnv" });
 }
 
-fn cacheDir(gpa: Allocator, env: *const Env, home: []const u8) Allocator.Error![]const u8 {
+fn cacheDir(gpa: Allocator, env: *const process.Environ.Map, home: []const u8) Allocator.Error![]const u8 {
     if (env.get("XDG_CACHE_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".cache", "direnv" });
 }
@@ -248,7 +249,7 @@ test "xdg directories follow the environment" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
-    var env: Env = .init(gpa);
+    var env: process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("HOME", "/home/tester");
     try env.put("XDG_CONFIG_HOME", "/home/tester/.cfg");
@@ -264,7 +265,7 @@ test "DIRENV_CONFIG wins over xdg" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
-    var env: Env = .init(gpa);
+    var env: process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("HOME", "/home/tester");
     try env.put("DIRENV_CONFIG", "/elsewhere");
