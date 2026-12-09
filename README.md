@@ -111,7 +111,7 @@ path and contents, under `$XDG_DATA_HOME/direnv/allow`.
 
 ```sh
 brew install --cask mattrobenolt/stuff/zirenv    # macOS
-nix profile install github:mattrobenolt/zirenv   # macOS or Linux
+nix profile add github:mattrobenolt/zirenv       # macOS or Linux
 ```
 
 The cask exists from the first tagged release. The Nix package builds a static
