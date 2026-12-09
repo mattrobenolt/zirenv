@@ -1548,7 +1548,7 @@ fn help(out: *Writer) !void {
         \\  Executes a command after loading the first .envrc or .env found in DIR
         \\export SHELL:
         \\  Loads an .envrc or .env and prints the diff in terms of exports.
-        \\  Supported SHELL values are: [bash, zsh]
+        \\  Supported SHELL values are: [bash, fish, zsh]
         \\help [SHOW_PRIVATE]:
         \\  Shows this help
         \\hook SHELL:
