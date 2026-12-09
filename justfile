@@ -40,6 +40,17 @@ check: test test-release-safe parity
 run *ARGS:
     zig build run -- {{ ARGS }}
 
+[doc("Build the Nix package, static, with dependencies from the store")]
+[group("test")]
+package:
+    nix build .#zirenv --print-build-logs
+    ./result/bin/zirenv version --build
+
+[doc("Regenerate build.zig.zon.nix after changing build.zig.zon")]
+[group("dev")]
+zon2nix:
+    nix run github:jcollie/zon2nix#zon2nix -- --17 --nix=build.zig.zon.nix build.zig.zon
+
 [doc("Lint this tree with the ziglint on PATH")]
 [group("dev")]
 ziglint *ARGS:

@@ -117,6 +117,17 @@ The allow store is byte-compatible with direnv: same SHA-256 of the path and
 contents under `$XDG_DATA_HOME/direnv/allow`. A repository already allowed by
 the Go tool stays allowed.
 
+## Install
+
+```sh
+nix run github:mattrobenolt/zirenv             # version and usage
+nix profile install github:mattrobenolt/zirenv
+```
+
+The package builds a static binary from the dependency hashes in
+`build.zig.zon.nix`, so it needs no network. Run `just zon2nix` after changing
+`build.zig.zon`.
+
 ## Building
 
 ```sh

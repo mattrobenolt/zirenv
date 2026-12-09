@@ -47,6 +47,10 @@ may reach the user's shell; `DIRENV_EXPORT_FILE` is in the diff ignore list.
   direnv across eight fixtures. A change to escaping, diffing, or the stdlib
   must keep it green.
 - `zig build --cache-poison=disallowed` must pass.
+- `just package` builds the Nix derivation. `nix/package.nix` reads the
+  version from `build.zig.zon` and takes its dependencies from
+  `build.zig.zon.nix`, which is generated: run `just zon2nix` after touching
+  `build.zig.zon`.
 
 ## Style
 
