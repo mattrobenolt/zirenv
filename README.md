@@ -131,9 +131,12 @@ eval "$(zirenv hook zsh)"     # in ~/.zshrc
 eval "$(zirenv hook bash)"    # in ~/.bashrc
 ```
 
+To use it as a drop-in replacement for direnv, symlink it as `direnv`:
+see [Replacing direnv](#replacing-direnv).
+
 ## Replacing direnv
 
-Link zirenv under the name `direnv`:
+Install the same binary as `direnv` with a symlink:
 
 ```sh
 ln -s "$(command -v zirenv)" ~/.local/bin/direnv
