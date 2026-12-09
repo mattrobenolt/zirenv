@@ -11,6 +11,7 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
 const process = std.process;
+const warn = @import("warn.zig");
 
 const Config = @This();
 
@@ -22,6 +23,8 @@ cache_dir: []const u8,
 self_path: []const u8,
 bash_path: []const u8,
 hide_env_diff: bool,
+/// Milliseconds; 0 disables the warning.
+warn_timeout_ms: u64,
 disable_stdin: bool,
 strict_env: bool,
 load_dotenv: bool,
@@ -56,6 +59,7 @@ pub fn init(
         .self_path = self_path,
         .bash_path = env.get("DIRENV_BASH") orelse "bash",
         .hide_env_diff = false,
+        .warn_timeout_ms = 5000,
         .disable_stdin = false,
         .strict_env = false,
         .load_dotenv = false,
@@ -68,6 +72,10 @@ pub fn init(
     };
     if (env.get("DIRENV_LOG_FORMAT")) |format| config.log_format = format;
     try config.readToml(gpa, io, home);
+    // The environment wins over the file, as it does in direnv.
+    if (env.get("DIRENV_WARN_TIMEOUT")) |value| {
+        if (warn.parseMs(value)) |ms| config.warn_timeout_ms = ms else |_| {}
+    }
     config.whitelist_prefixes = try prefixMap(gpa, config.whitelist_prefix);
     return config;
 }
@@ -129,6 +137,9 @@ fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u
     if (boolField(table, "strict_env")) |value| self.strict_env = value;
     if (boolField(table, "load_dotenv")) |value| self.load_dotenv = value;
     if (boolField(table, "hide_env_diff")) |value| self.hide_env_diff = value;
+    if (stringField(table, "warn_timeout")) |value| {
+        if (warn.parseMs(value)) |ms| self.warn_timeout_ms = ms else |_| {}
+    }
     if (self.env.get("DIRENV_LOG_FORMAT") == null) {
         if (stringField(table, "log_format")) |value| {
             self.log_format = if (mem.eql(u8, value, "-")) "" else value;
@@ -227,18 +238,30 @@ fn arrayField(table: toml.Table, key: []const u8) ?[]toml.Value {
     };
 }
 
-fn configDir(gpa: Allocator, env: *const process.Environ.Map, home: []const u8) Allocator.Error![]const u8 {
+fn configDir(
+    gpa: Allocator,
+    env: *const process.Environ.Map,
+    home: []const u8,
+) Allocator.Error![]const u8 {
     if (env.get("DIRENV_CONFIG")) |dir| return dir;
     if (env.get("XDG_CONFIG_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".config", "direnv" });
 }
 
-fn dataDir(gpa: Allocator, env: *const process.Environ.Map, home: []const u8) Allocator.Error![]const u8 {
+fn dataDir(
+    gpa: Allocator,
+    env: *const process.Environ.Map,
+    home: []const u8,
+) Allocator.Error![]const u8 {
     if (env.get("XDG_DATA_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".local", "share", "direnv" });
 }
 
-fn cacheDir(gpa: Allocator, env: *const process.Environ.Map, home: []const u8) Allocator.Error![]const u8 {
+fn cacheDir(
+    gpa: Allocator,
+    env: *const process.Environ.Map,
+    home: []const u8,
+) Allocator.Error![]const u8 {
     if (env.get("XDG_CACHE_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".cache", "direnv" });
 }

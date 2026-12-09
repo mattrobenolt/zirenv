@@ -4,6 +4,8 @@ const assert = std.debug.assert;
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Release builds drop DWARF; `-Dstrip=false` keeps it for a profile.
+    const strip = b.option(bool, "strip", "Omit debug info") orelse (optimize != .debug);
 
     const version = getVersion(b);
 
@@ -25,7 +27,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         // A release binary carries no DWARF: nobody debugs the shipped copy,
         // and it halves the file.
-        .strip = optimize != .debug,
+        .strip = strip,
         .imports = imports,
     });
 

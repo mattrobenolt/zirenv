@@ -107,6 +107,10 @@ and every `lib/*.sh`, because the file they read was never scanned.
 The allow store is the same files direnv uses: the SHA-256 of the rc's absolute
 path and contents, under `$XDG_DATA_HOME/direnv/allow`.
 
+A load that runs past `warn_timeout` (five seconds by default, `[global]
+warn_timeout` or `DIRENV_WARN_TIMEOUT` to change it) prints one line to stderr
+and keeps going, the way direnv does.
+
 ## Install
 
 ```sh
@@ -177,8 +181,8 @@ version from `build.zig.zon`.
 - `help` ignores its `SHOW_PRIVATE` argument. Private commands such as
   `apply_dump`, `show_dump`, and `watch` run if you name them, but the usage
   text never lists them.
-- zirenv accepts `warn_timeout` in `direnv.toml` and ignores it, because
-  unknown keys do not fail the parse. `status` does not print it.
+- `warn_timeout` has one-second resolution on macOS and millisecond resolution
+  on Linux. direnv is millisecond everywhere.
 
 ## Development
 

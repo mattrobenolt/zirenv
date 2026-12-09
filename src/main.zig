@@ -19,6 +19,23 @@ const build_options = @import("build_options");
 const version = build_options.version;
 const compat_version = build_options.compat_version;
 
+var timing_enabled = false;
+var timing_io: Io = undefined;
+var timing_last: Io.Timestamp = .zero;
+
+fn timingStart(io: Io) void {
+    timing_io = io;
+    timing_last = Io.Timestamp.now(io, .awake);
+}
+
+fn lap(label: []const u8) void {
+    if (!timing_enabled) return;
+    const now = Io.Timestamp.now(timing_io, .awake);
+    const delta = now.nanoseconds - timing_last.nanoseconds;
+    timing_last = now;
+    std.debug.print("timing {s:<8} {d:>7.1} us\n", .{ label, @as(f64, @floatFromInt(delta)) / 1000.0 });
+}
+
 const cli = @import("cli");
 
 const activate = @import("activate.zig");
@@ -28,6 +45,7 @@ const dotenv = @import("dotenv.zig");
 const EnvDiff = @import("EnvDiff.zig");
 const Rc = @import("Rc.zig");
 const scan = @import("scan.zig");
+const warn = @import("warn.zig");
 const shell = @import("shell.zig");
 const stdlib = @import("stdlib.zig").text;
 const watch = @import("watch.zig");
@@ -145,40 +163,43 @@ fn run(
 
     const name = command_name orelse return help(out);
 
-    const config = try Config.init(gpa, io, env, self_path);
-    switch (try parseCommand(name)) {
-        .allow, .permit, .grant => return cmdAllow(gpa, io, &config, &cursor, .allow, out),
-        .block, .deny, .disallow, .revoke => return cmdAllow(gpa, io, &config, &cursor, .deny, out),
-        .apply_dump => return cmdApplyDump(gpa, io, env, &cursor, out),
-        .check_required => return cmdCheckRequired(gpa, io, &config, &cursor, out),
-        .current => return cmdCurrent(gpa, io, env, &cursor),
-        .dotenv => return cmdDotenv(gpa, io, env, &cursor, out),
-        .dump => return cmdDump(gpa, io, env, &cursor, out),
-        .edit => return cmdEdit(gpa, io, env, &config, &cursor),
-        .exec => return cmdExec(gpa, io, env, &config, &cursor, out),
-        .@"export" => return cmdExport(gpa, io, env, &config, &cursor, out),
-        .fetchurl => return cmdFetchurl(gpa, io, &config, &cursor, out),
-        .help => return help(out),
-        .hook => return cmdHook(gpa, self_path, &cursor, out),
-        .log => return cmdLog(&config, &cursor),
-        .prune => return cmdPrune(gpa, io, &config, out),
-        .reload => return cmdReload(gpa, io, &config),
-        .show_dump => return cmdShowDump(gpa, io, env, &cursor, out),
-        .status => return cmdStatus(gpa, io, env, &config, &cursor, out),
-        .stdlib => return cmdStdlib(gpa, self_path, out),
-        .version => return cmdVersion(&cursor, out),
-        .watch, .watch_dir => return cmdWatch(gpa, io, env, &cursor, out),
-        .watch_list => return cmdWatchList(gpa, io, env, &cursor, out),
-        .watch_print => return cmdWatchPrint(gpa, io, env, &cursor, out),
-    }
+    timing_enabled = env.get("ZIRENV_TIMING") != null;
+    timingStart(io);
+    const config: Config = try .init(gpa, io, env, self_path);
+    lap("config");
+    return switch (try parseCommand(name)) {
+        .allow, .permit, .grant => cmdAllow(gpa, io, &config, &cursor, .allow, out),
+        .block, .deny, .disallow, .revoke => cmdAllow(gpa, io, &config, &cursor, .deny, out),
+        .apply_dump => cmdApplyDump(gpa, io, env, &cursor, out),
+        .check_required => cmdCheckRequired(gpa, io, &config, &cursor, out),
+        .current => cmdCurrent(gpa, io, env, &cursor),
+        .dotenv => cmdDotenv(gpa, io, env, &cursor, out),
+        .dump => cmdDump(gpa, io, env, &cursor, out),
+        .edit => cmdEdit(gpa, io, env, &config, &cursor),
+        .exec => cmdExec(gpa, io, env, &config, &cursor, out),
+        .@"export" => cmdExport(gpa, io, env, &config, &cursor, out),
+        .fetchurl => cmdFetchurl(gpa, io, &config, &cursor, out),
+        .help => help(out),
+        .hook => cmdHook(gpa, self_path, &cursor, out),
+        .log => cmdLog(&config, &cursor),
+        .prune => cmdPrune(gpa, io, &config, out),
+        .reload => cmdReload(gpa, io, &config),
+        .show_dump => cmdShowDump(gpa, io, env, &cursor, out),
+        .status => cmdStatus(gpa, io, env, &config, &cursor, out),
+        .stdlib => cmdStdlib(gpa, self_path, out),
+        .version => cmdVersion(&cursor, out),
+        .watch, .watch_dir => cmdWatch(gpa, io, env, &cursor, out),
+        .watch_list => cmdWatchList(gpa, io, env, &cursor, out),
+        .watch_print => cmdWatchPrint(gpa, io, env, &cursor, out),
+    };
 }
 
 /// The next positional, or null when the cursor is spent. An option where a
 /// positional belongs is an error the command reports.
 fn firstPositional(cursor: *cli.Args) !?[]const u8 {
-    while (cursor.next()) |token| switch (token) {
-        .positional => |value| return value,
-        .option => return error.UnknownOption,
+    while (cursor.next()) |token| return switch (token) {
+        .positional => |value| value,
+        .option => error.UnknownOption,
     };
     return null;
 }
@@ -232,7 +253,9 @@ fn cmdExport(
         if (isTrue(value)) return;
     }
 
+    lap("preamble");
     const to_load = try Rc.findPath(gpa, io, config);
+    lap("find");
     const loaded_path = env.get("DIRENV_FILE");
 
     if (to_load != null and loaded_path != null and mem.eql(u8, to_load.?, loaded_path.?)) {
@@ -250,9 +273,11 @@ fn cmdExport(
     else
         try unload(gpa, io, config, previous);
 
-    const diff = try EnvDiff.build(gpa, env.*, new_env);
+    lap("load");
+    const diff: EnvDiff = try .build(gpa, env.*, new_env);
     if (as_json) return writeJsonExport(gpa, out, &diff);
     try shell.writeExport(out, gpa, kind, &diff);
+    lap("emit");
 }
 
 /// A directory change inside the same project invokes the binary with nothing
@@ -317,6 +342,16 @@ fn loadRc(
         },
         .denied => return blockedContext(gpa, io, config, rc.path, previous),
     }
+
+    // The message is preformatted so the signal handler only writes.
+    const warn_text = try std.fmt.allocPrint(
+        gpa,
+        "direnv: {s} is taking a while to execute. Use CTRL-C to give up.\n",
+        .{rc.path},
+    );
+    defer gpa.free(warn_text);
+    var timer = warn.Timer.arm(warn_text, config.warn_timeout_ms);
+    defer timer.disarm();
 
     const outcome = try activate.run(gpa, io, config, rc.path, rc.contents, previous);
     var new_env = outcome.env;
@@ -453,7 +488,7 @@ fn recordContext(
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, watched));
     try new_env.put("DIRENV_STAMP", try watch.writeStamp(gpa, io, config.cache_dir, path));
 
-    var stored = try EnvDiff.build(gpa, previous, new_env.*);
+    var stored: EnvDiff = try .build(gpa, previous, new_env.*);
     try new_env.put("DIRENV_DIFF", try stored.serialize(gpa));
 }
 
@@ -715,7 +750,7 @@ fn cmdApplyDump(
     const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch
         return error.DumpFailed;
     const dumped = try declare.parse(gpa, text);
-    const diff = try EnvDiff.build(gpa, env.*, dumped);
+    const diff: EnvDiff = try .build(gpa, env.*, dumped);
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
@@ -930,7 +965,7 @@ fn cmdDotenv(
     const text = Io.Dir.cwd().readFileAlloc(io, target, gpa, .limited(1 << 20)) catch
         return error.FileNotFound;
     const parsed = try dotenv.parse(gpa, text);
-    const diff = try EnvDiff.build(gpa, .init(gpa), parsed);
+    const diff: EnvDiff = try .build(gpa, .init(gpa), parsed);
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
@@ -1329,6 +1364,8 @@ fn cmdStatus(
     try out.print("DIRENV_CONFIG {s}\n", .{config.conf_dir});
     try out.print("bash_path {s}\n", .{config.bash_path});
     try out.print("disable_stdin {}\n", .{config.disable_stdin});
+    var duration_buffer: [32]u8 = undefined;
+    try out.print("warn_timeout {s}\n", .{warn.formatMs(config.warn_timeout_ms, &duration_buffer)});
     for (config.whitelist_prefix) |prefix| try out.print("whitelist.prefix {s}\n", .{prefix});
     try out.print("workdir {s}\n", .{config.work_dir});
     if (try Rc.find(gpa, io, config)) |rc| {

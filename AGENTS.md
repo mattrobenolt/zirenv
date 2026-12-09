@@ -55,6 +55,8 @@ is `RELEASING.md`.
   direnv across eight fixtures, in `test/parity.bats`. A change to escaping, diffing, or the stdlib
   must keep it green.
 - `zig build --cache-poison=disallowed` must pass.
+- `ZIRENV_TIMING=1 zirenv export zsh` prints per-phase microseconds to stderr
+  (config, find, load, emit). `load` is the bash child; the rest is zirenv.
 - `just package` builds the Nix derivation. `nix/package.nix` reads the
   version from `build.zig.zon` and takes its dependencies from
   `build.zig.zon.nix`, which is generated: run `just zon2nix` after touching
