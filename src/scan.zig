@@ -229,8 +229,15 @@ const file_readers = [_][]const u8{
     "direnv_load",
 };
 
+/// Commands that run a function named from their argument. `use flake` runs
+/// `use_flake`, which a `lib/*.sh` may define, and the rc's text names neither
+/// function. A scan of that text cannot tell whether the library matters, so
+/// mentioning the dispatcher loads everything. `layout` works the same way.
+const dispatchers = [_][]const u8{ "use", "layout" };
+
 pub fn needsEverything(text: []const u8) bool {
-    return mentions(text, "eval") or mentions(text, "source") or mentionsAny(text, &file_readers);
+    return mentions(text, "eval") or mentions(text, "source") or
+        mentionsAny(text, &file_readers) or mentionsAny(text, &dispatchers);
 }
 
 test "a call is a word, a longer name is not" {
@@ -288,5 +295,13 @@ test "dynamic code and file readers force a full load" {
     try testing.expect(needsEverything("source foo.sh"));
     try testing.expect(needsEverything("source_env ../common.envrc"));
     try testing.expect(needsEverything("dotenv_if_exists"));
-    try testing.expect(!needsEverything("use flake\n"));
+}
+
+test "use and layout are dynamic dispatch" {
+    // Both spellings: a dispatcher call, and a call to the function the
+    // stdlib defines. The latter is visible in the text, the former is not.
+    try testing.expect(needsEverything("use foo\n"));
+    try testing.expect(needsEverything("use flake /repo\n"));
+    try testing.expect(needsEverything("layout python\n"));
+    try testing.expect(!needsEverything("use_flake /repo\n"));
 }

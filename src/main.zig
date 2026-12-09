@@ -165,13 +165,13 @@ fn run(
         .log => return cmdLog(&config, &cursor),
         .prune => return cmdPrune(gpa, io, &config, out),
         .reload => return cmdReload(gpa, io, &config),
-        .show_dump => return cmdShowDump(gpa, io, &cursor, out),
+        .show_dump => return cmdShowDump(gpa, io, env, &cursor, out),
         .status => return cmdStatus(gpa, io, env, &config, &cursor, out),
         .stdlib => return cmdStdlib(gpa, self_path, out),
         .version => return cmdVersion(&cursor, out),
-        .watch, .watch_dir => return cmdWatch(gpa, env, &cursor, out),
+        .watch, .watch_dir => return cmdWatch(gpa, io, env, &cursor, out),
         .watch_list => return cmdWatchList(gpa, io, env, &cursor, out),
-        .watch_print => return cmdWatchPrint(gpa, env, &cursor, out),
+        .watch_print => return cmdWatchPrint(gpa, io, env, &cursor, out),
     }
 }
 
@@ -265,8 +265,34 @@ fn cmdExport(
 fn reloadNeeded(gpa: Allocator, io: Io, env: *process.Environ.Map) !bool {
     const stamp_path = env.get("DIRENV_STAMP") orelse return true;
     const stamp_mtime = watch.stampTime(io, stamp_path) orelse return true;
-    const entries = try watch.parse(gpa, env.get("DIRENV_WATCHES") orelse "");
-    return watch.stale(io, entries, stamp_mtime);
+    var entries: std.ArrayList(watch.Entry) = .empty;
+    const inherited = (try watch.parseInherited(
+        gpa,
+        io,
+        env.get("DIRENV_WATCHES") orelse "",
+    )) orelse return true;
+    try appendEntries(gpa, &entries, inherited);
+    // During an rc the stdlib accumulates into TEXT; the exported value is the
+    // same +/- list the hook reads.
+    const text = try watch.parseText(
+        gpa,
+        io,
+        env.get("DIRENV_WATCHES_TEXT") orelse "",
+    );
+    try appendEntries(gpa, &entries, text);
+    return watch.stale(io, entries.items, stamp_mtime);
+}
+
+/// Appends entries whose paths are already absolute, skipping duplicates.
+fn appendEntries(
+    gpa: Allocator,
+    entries: *std.ArrayList(watch.Entry),
+    list: []const watch.Entry,
+) Allocator.Error!void {
+    for (list) |entry| {
+        if (findEntry(entries.items, entry.path) != null) continue;
+        try entries.append(gpa, entry);
+    }
 }
 
 fn revert(gpa: Allocator, env: *process.Environ.Map) !process.Environ.Map {
@@ -379,10 +405,10 @@ fn unload(
     }
 
     const entries = try absentRcWatches(gpa, config);
-    const watch_text = try watch.render(gpa, entries);
     const stamp = try watch.writeStamp(gpa, io, config.cache_dir, config.work_dir);
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{config.work_dir}));
-    try new_env.put("DIRENV_WATCHES", watch_text);
+    try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, entries));
+    try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, entries));
     try new_env.put("DIRENV_STAMP", stamp);
     return new_env;
 }
@@ -425,8 +451,8 @@ fn recordContext(
     try new_env.put("DIRENV_FILE", path);
     const watched = normaliseWatches(gpa, io, config, new_env) catch
         try absentRcWatches(gpa, config);
-    const watch_text = try watch.render(gpa, watched);
-    try new_env.put("DIRENV_WATCHES", watch_text);
+    try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, watched));
+    try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, watched));
     try new_env.put("DIRENV_STAMP", try watch.writeStamp(gpa, io, config.cache_dir, path));
 
     var stored = try EnvDiff.build(gpa, previous, new_env.*);
@@ -434,7 +460,8 @@ fn recordContext(
 }
 
 /// Turns the paths the rc appended into the absolute, existence-tagged list the
-/// hook compares against the stamp.
+/// hook compares against the stamp. The compressed blob is what a library
+/// wrote; the plain list is what `watch_file` accumulated.
 fn normaliseWatches(
     gpa: Allocator,
     io: Io,
@@ -442,20 +469,25 @@ fn normaliseWatches(
     new_env: *process.Environ.Map,
 ) ![]watch.Entry {
     var entries: std.ArrayList(watch.Entry) = .empty;
-    const raw = new_env.get("DIRENV_WATCHES") orelse "";
-    var lines = std.mem.splitScalar(u8, raw, '\n');
-    while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        const full = if (Io.Dir.path.isAbsolute(line))
-            line
-        else
-            try Io.Dir.path.join(gpa, &.{ config.work_dir, line });
-        if (findEntry(entries.items, full) != null) continue;
-        try entries.append(gpa, .{
-            .path = full,
-            .existed = exists(io, full),
-        });
+    const inherited = try watch.parseInherited(
+        gpa,
+        io,
+        new_env.get("DIRENV_WATCHES") orelse "",
+    );
+    if (inherited) |list| {
+        try appendResolved(gpa, io, config, &entries, list);
+    } else {
+        // Do not turn another tool's encoding into a file name. The rc will
+        // rebuild the list below.
+        print("direnv: ignoring DIRENV_WATCHES in an unknown format\n", .{});
     }
+    const text = try watch.parseText(
+        gpa,
+        io,
+        new_env.get("DIRENV_WATCHES_TEXT") orelse "",
+    );
+    try appendResolved(gpa, io, config, &entries, text);
+
     // The rc itself is always watched, so editing it reloads.
     if (!hasPath(entries.items, new_env.get("DIRENV_FILE") orelse "")) {
         if (new_env.get("DIRENV_FILE")) |rc_path| {
@@ -463,6 +495,25 @@ fn normaliseWatches(
         }
     }
     return entries.toOwnedSlice(gpa);
+}
+
+/// Resolves a relative watch against the work directory and stats it, so the
+/// hook and the blob carry the same absolute, existence-tagged entry.
+fn appendResolved(
+    gpa: Allocator,
+    io: Io,
+    config: *const Config,
+    entries: *std.ArrayList(watch.Entry),
+    list: []const watch.Entry,
+) Allocator.Error!void {
+    for (list) |entry| {
+        const full = if (Io.Dir.path.isAbsolute(entry.path))
+            entry.path
+        else
+            try Io.Dir.path.join(gpa, &.{ config.work_dir, entry.path });
+        if (findEntry(entries.items, full) != null) continue;
+        try entries.append(gpa, .{ .path = full, .existed = exists(io, full) });
+    }
 }
 
 fn findEntry(entries: []const watch.Entry, path: []const u8) ?*const watch.Entry {
@@ -607,7 +658,13 @@ fn cmdApplyDump(
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
-fn cmdShowDump(gpa: Allocator, io: Io, cursor: *cli.Args, out: *Writer) !void {
+fn cmdShowDump(
+    gpa: Allocator,
+    io: Io,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
+    out: *Writer,
+) !void {
     const input = try firstPositional(cursor) orelse return error.InvalidArguments;
 
     if (EnvDiff.deserialize(gpa, input)) |diff| {
@@ -628,20 +685,31 @@ fn cmdShowDump(gpa: Allocator, io: Io, cursor: *cli.Args, out: *Writer) !void {
     // matches `"path": "..."` at the end of a line, which is the shape
     // direnv's own JSON gives it. Key order is alphabetical because Go sorts
     // map keys, and that is why `path` comes last.
-    const entries = try watch.parse(gpa, input);
+    var entries: std.ArrayList(watch.Entry) = .empty;
+    const inherited = try watch.parseInherited(gpa, io, input);
+    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    // During an rc, nix-direnv asks after `watch_file` has run, when the new
+    // paths are only in the plain list.
+    const text = try watch.parseText(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES_TEXT", ""),
+    );
+    try appendEntries(gpa, &entries, text);
+
     try out.writeAll("[\n");
-    for (entries, 0..) |entry, index| {
+    for (entries.items, 0..) |entry, index| {
         const stat: ?Io.File.Stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch null;
         const modtime = if (stat) |found|
             @divTrunc(found.mtime.nanoseconds, std.time.ns_per_s)
         else
             0;
         try out.writeAll("  {\n    \"exists\": ");
-        try out.writeAll(if (entry.existed) "true" else "false");
+        try out.writeAll(if (stat != null) "true" else "false");
         try out.print(",\n    \"modtime\": {d},\n    \"path\": \"", .{modtime});
         try writeJsonString(out, entry.path);
         try out.writeAll("\"\n  }");
-        if (index + 1 != entries.len) try out.writeByte(',');
+        if (index + 1 != entries.items.len) try out.writeByte(',');
         try out.writeByte('\n');
     }
     try out.writeAll("]\n");
@@ -649,10 +717,28 @@ fn cmdShowDump(gpa: Allocator, io: Io, cursor: *cli.Args, out: *Writer) !void {
 
 /// `watch-print [--null]` lists what is watched, for tools that want to look
 /// at the same set the hook does.
-fn cmdWatchPrint(gpa: Allocator, env: *process.Environ.Map, cursor: *cli.Args, out: *Writer) !void {
+fn cmdWatchPrint(
+    gpa: Allocator,
+    io: Io,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
+    out: *Writer,
+) !void {
     const separator: u8 = if (try takeFlag(cursor, "null", null)) 0 else '\n';
-    const entries = try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", ""));
-    for (entries) |entry| {
+    var entries: std.ArrayList(watch.Entry) = .empty;
+    const inherited = try watch.parseInherited(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES", ""),
+    );
+    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    const text = try watch.parseText(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES_TEXT", ""),
+    );
+    try appendEntries(gpa, &entries, text);
+    for (entries.items) |entry| {
         try out.writeAll(entry.path);
         try out.writeByte(separator);
     }
@@ -676,7 +762,18 @@ fn cmdWatchList(
 
     var entries: std.ArrayList(watch.Entry) = .empty;
     defer entries.deinit(gpa);
-    try entries.appendSlice(gpa, try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", "")));
+    const inherited = try watch.parseInherited(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES", ""),
+    );
+    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    const plain = try watch.parseText(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES_TEXT", ""),
+    );
+    try appendEntries(gpa, &entries, plain);
 
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
@@ -687,7 +784,7 @@ fn cmdWatchList(
         try entries.append(gpa, .{ .path = path, .existed = true });
     }
 
-    const rendered = try watch.render(gpa, entries.items);
+    const rendered = try watch.renderBlob(gpa, io, entries.items);
     const escaped = try shell.escape(gpa, rendered);
     _ = kind;
     try out.print("export DIRENV_WATCHES={s};", .{escaped});
@@ -700,8 +797,20 @@ fn cmdCurrent(gpa: Allocator, io: Io, env: *process.Environ.Map, cursor: *cli.Ar
     const stamp_path = env.get("DIRENV_STAMP") orelse process.exit(1);
     const stamp = watch.stampTime(io, stamp_path) orelse process.exit(1);
 
-    const entries = try watch.parse(gpa, getOr(env, "DIRENV_WATCHES", ""));
-    for (entries) |entry| {
+    var entries: std.ArrayList(watch.Entry) = .empty;
+    const inherited = try watch.parseInherited(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES", ""),
+    );
+    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    const text = try watch.parseText(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES_TEXT", ""),
+    );
+    try appendEntries(gpa, &entries, text);
+    for (entries.items) |entry| {
         if (!std.mem.eql(u8, entry.path, path)) continue;
         const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch process.exit(1);
         if (stat.mtime.nanoseconds > stamp.nanoseconds) process.exit(1);
@@ -711,22 +820,39 @@ fn cmdCurrent(gpa: Allocator, io: Io, env: *process.Environ.Map, cursor: *cli.Ar
     process.exit(1);
 }
 
-/// `watch <shell> <path>...` records paths in the same variable the stdlib
-/// uses. Kept for scripts written against direnv; our stdlib calls the shell
+/// `watch <shell> <path>...` records paths in the same variable direnv uses.
+/// Kept for scripts written against direnv; our stdlib calls the shell
 /// function instead.
-fn cmdWatch(gpa: Allocator, env: *process.Environ.Map, cursor: *cli.Args, out: *Writer) !void {
+fn cmdWatch(
+    gpa: Allocator,
+    io: Io,
+    env: *process.Environ.Map,
+    cursor: *cli.Args,
+    out: *Writer,
+) !void {
     _ = try firstPositional(cursor); // the shell name, unused
     const paths = try restPositionals(gpa, cursor);
     if (paths.len == 0) return;
-    const current = getOr(env, "DIRENV_WATCHES", "");
-    var allocating: Writer.Allocating = .init(gpa);
-    defer allocating.deinit();
-    try allocating.writer.writeAll(current);
+
+    var entries: std.ArrayList(watch.Entry) = .empty;
+    const inherited = try watch.parseInherited(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES", ""),
+    );
+    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    const text = try watch.parseText(
+        gpa,
+        io,
+        getOr(env, "DIRENV_WATCHES_TEXT", ""),
+    );
+    try appendEntries(gpa, &entries, text);
     for (paths) |path| {
-        if (current.len > 0 or allocating.writer.end > 0) try allocating.writer.writeByte('\n');
-        try allocating.writer.writeAll(path);
+        try entries.append(gpa, .{ .path = path, .existed = true });
     }
-    const escaped = try shell.escape(gpa, allocating.written());
+
+    const rendered = try watch.renderBlob(gpa, io, entries.items);
+    const escaped = try shell.escape(gpa, rendered);
     try out.print("export DIRENV_WATCHES={s};", .{escaped});
 }
 

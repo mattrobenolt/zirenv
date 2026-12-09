@@ -458,11 +458,13 @@ env_vars_required() {
 # especially in direnvrc
 #
 watch_file() {
-  # Accumulated in the variable the parent normalises after the rc exits. A
-  # process per watched file is what made the old activation expensive.
+  # Accumulated in the plain-list variable the parent merges after the rc
+  # exits. DIRENV_WATCHES stays in direnv's compressed format so libraries
+  # such as flake-env and nix-direnv can decode it. A process per watched file
+  # is what made the old activation expensive.
   local __direnv_file
   for __direnv_file in "$@"; do
-    export DIRENV_WATCHES="${DIRENV_WATCHES:+$DIRENV_WATCHES$'\n'}$__direnv_file"
+    export DIRENV_WATCHES_TEXT="${DIRENV_WATCHES_TEXT:-}${DIRENV_WATCHES_TEXT:+$'\n'}$__direnv_file"
   done
 }
 

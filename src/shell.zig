@@ -225,7 +225,9 @@ pub fn hook(gpa: Allocator, kind: Kind, self_path: []const u8) Allocator.Error![
 const self_marker = "__DIRENV_SELF__";
 
 // A watch line is `+path` when the file existed at activation and `-path` when
-// it did not, so creating the file later triggers a reload exactly once.
+// it did not, so creating the file later triggers a reload exactly once. The
+// hook reads the plain list; `DIRENV_WATCHES` is direnv's compressed blob for
+// the libraries and cannot be opened with shell builtins.
 const zsh_hook =
     \\
     \\_direnv_hook() {
@@ -242,7 +244,7 @@ const zsh_hook =
     \\__direnv_stale() {
     \\  [[ -n $DIRENV_STAMP && $PWD == ${DIRENV_DIR#-} ]] || return 0
     \\  local entry
-    \\  for entry in ${(f)DIRENV_WATCHES}; do
+    \\  for entry in ${(f)DIRENV_WATCHES_TEXT}; do
     \\    [[ -n $entry ]] || continue
     \\    case $entry in
     \\      +*) [[ -e ${entry#+} && ${entry#+} -nt $DIRENV_STAMP ]] && return 0 ;;
@@ -276,7 +278,7 @@ const bash_hook =
     \\};
     \\__direnv_stale() {
     \\  [[ -n $DIRENV_STAMP && $PWD == ${DIRENV_DIR#-} ]] || return 0;
-    \\  local rest=$DIRENV_WATCHES entry;
+    \\  local rest=$DIRENV_WATCHES_TEXT entry;
     \\  while [[ -n $rest ]]; do
     \\    entry=${rest%%$'\n'*};
     \\    rest=${rest#*$'\n'};

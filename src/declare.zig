@@ -23,15 +23,53 @@ const prefix = "declare -x ";
 
 /// Parses a whole `export -p` dump. A malformed line fails the whole parse:
 /// a partial environment would unset variables the user still has.
+///
+/// Bash 5 writes a newline inside a value as `$'...\n...'`, but bash 3.2
+/// prints it literally inside double quotes, so one record can span several
+/// lines. A continuation line is only accepted while a double-quoted value is
+/// still open; outside that, a line without the prefix is malformed.
 pub fn parse(gpa: Allocator, text: []const u8) Error!Env {
     var env: Env = .init(gpa);
     errdefer env.deinit();
+
+    var record: std.ArrayList(u8) = .empty;
+    defer record.deinit(gpa);
+    var open = false;
+
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        if (line.len == 0) continue;
-        try parseLine(gpa, line, &env);
+        if (!open) {
+            if (line.len == 0) continue;
+            if (!std.mem.startsWith(u8, line, prefix)) return error.Malformed;
+            record.clearRetainingCapacity();
+            try record.appendSlice(gpa, line);
+        } else {
+            try record.append(gpa, '\n');
+            try record.appendSlice(gpa, line);
+        }
+        open = unterminatedDouble(record.items);
+        if (open) continue;
+        try parseLine(gpa, record.items, &env);
     }
+    if (open) return error.Malformed;
     return env;
+}
+
+/// True when the value of a `declare -x NAME="...` record has not reached its
+/// closing quote yet. Only the double-quoted form can hold a literal newline.
+fn unterminatedDouble(record: []const u8) bool {
+    const equals = std.mem.findScalar(u8, record, '=') orelse return false;
+    const value = record[equals + 1 ..];
+    if (value.len == 0 or value[0] != '"') return false;
+    var index: usize = 1;
+    while (index < value.len) : (index += 1) {
+        if (value[index] == '\\') {
+            index += 1;
+            continue;
+        }
+        if (value[index] == '"') return false;
+    }
+    return true;
 }
 
 fn parseLine(gpa: Allocator, line: []const u8, env: *Env) Error!void {
@@ -197,4 +235,16 @@ test "blank lines are ignored" {
     var env = try parse(gpa, "\ndeclare -x A=\"1\"\n\n");
     defer env.deinit();
     try testing.expectEqual(@as(usize, 1), env.count());
+}
+
+test "a newline inside a double quoted value spans lines" {
+    const gpa = testing.allocator;
+    // This is what bash 3.2's `export -p` emits for a value with a newline.
+    var env = try parse(
+        gpa,
+        "declare -x A=\"one\ntwo\"\ndeclare -x B=\"3\"\n",
+    );
+    defer env.deinit();
+    try testing.expectEqualStrings("one\ntwo", env.get("A").?);
+    try testing.expectEqualStrings("3", env.get("B").?);
 }

@@ -35,7 +35,7 @@ clean() {
 # The environment a shell ends up with after evaluating an export.
 result() {
   local binary=$1 dir=$2
-  ( cd "$dir" && clean zsh -f -c 'eval "$('"$binary"' export zsh 2>/dev/null)"; setopt nonomatch; unset -m 'DIRENV_*'; env' ) |
+  ( cd "$dir" && clean zsh -f -c 'eval "$('"$binary"' export zsh)"; setopt nonomatch; unset -m 'DIRENV_*'; env' ) |
     grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=)' | sort
 }
 
@@ -87,7 +87,7 @@ mkdir -p "$root/remove"
 printf 'unset REMOVE_ME\n' >"$root/remove/.envrc"
 remove_result() {
   local binary=$1
-  ( cd "$root/remove" && clean REMOVE_ME=here zsh -f -c 'eval "$('"$binary"' export zsh 2>/dev/null)"; setopt nonomatch; unset -m 'DIRENV_*'; env' ) |
+  ( cd "$root/remove" && clean REMOVE_ME=here zsh -f -c 'eval "$('"$binary"' export zsh)"; setopt nonomatch; unset -m 'DIRENV_*'; env' ) |
     grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=)' | sort
 }
 a=$(remove_result "$theirs")
@@ -121,7 +121,7 @@ printf 'export BLOCKED=1\n' >"$root/blocked/.envrc"
 blocked_result() {
   local binary=$1
   ( cd "$root/blocked" && clean DIRENV_CONFIG="$root/nocfg" zsh -f -c '
-      eval "$('"$binary"' export zsh 2>/dev/null)"
+      eval "$('"$binary"' export zsh)"
       setopt nonomatch
       unset -m "DIRENV_*"
       env' ) | grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=)' | sort
@@ -139,7 +139,7 @@ fi
 # 8. Leaving the directory restores the base environment.
 leaving() {
   local binary=$1 dir=$2
-  ( cd "$dir" && clean zsh -f -c 'eval "$('"$binary"' export zsh 2>/dev/null)"; cd '"$root"'; eval "$('"$binary"' export zsh 2>/dev/null)"; setopt nonomatch; unset -m 'DIRENV_*'; env' ) |
+  ( cd "$dir" && clean zsh -f -c 'eval "$('"$binary"' export zsh)"; cd '"$root"'; eval "$('"$binary"' export zsh)"; setopt nonomatch; unset -m 'DIRENV_*'; env' ) |
     grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=)' | sort
 }
 a=$(leaving "$theirs" "$root/plain")

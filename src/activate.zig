@@ -287,6 +287,19 @@ test "an rc that reads another file gets the full stdlib" {
     try testing.expect(std.mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
 }
 
+test "an rc that dispatches through use keeps the dispatched function" {
+    const script = try scriptFor("use flake /repo\n", false);
+    defer testing.allocator.free(script);
+    try testing.expect(std.mem.find(u8, script, "use_flake() {") != null);
+}
+
+test "an rc that dispatches through layout keeps every layout" {
+    const script = try scriptFor("layout node\n", false);
+    defer testing.allocator.free(script);
+    try testing.expect(std.mem.find(u8, script, "layout_node() {") != null);
+    try testing.expect(std.mem.find(u8, script, "layout_python() {") != null);
+}
+
 /// Builds a script in an arena, the way a command allocates for its lifetime.
 fn scriptFor(rc_contents: []const u8, strict_env: bool) ![]const u8 {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
