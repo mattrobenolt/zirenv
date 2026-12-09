@@ -151,17 +151,45 @@ name it reports and the name `allow` instructions mention.
 
 ## Version
 
-`zirenv version` prints `2.38.2`: the direnv release whose behaviour this
-implements. nix-direnv refuses to activate an rc unless the binary claims at
-least 2.21.3, so reporting this project's own version would break every flake.
-`zirenv version --build` prints the actual build.
+`zirenv version` and `zirenv --version` print `2.38.2`: the direnv release
+whose behaviour this implements. nix-direnv refuses to activate an rc unless
+the binary claims at least 2.21.3, so reporting this project's own version
+would break every flake. Bare `zirenv` and `zirenv help` start with
+`direnv v2.38.2 (zirenv vX.Y.Z)`, and `zirenv version --build` prints `X.Y.Z`
+from `build.zig.zon`.
 
 ## What is not there
 
-Fish, pwsh, tcsh, elvish, murex, vim, gha, and systemd export formats. The
-`json` and `gzenv` dump formats are replaced by bash's `declare -x` block, which
-`dump` and `apply_dump` share. `DIRENV_DIFF` uses this project's encoding, not
-direnv's gzenv, so the two cannot hand a loaded environment to each other.
+The command surface is smaller than direnv's, and some wire formats are this
+project's own.
+
+Shell formats: `hook` and `export` implement `bash` and `zsh`. `export json`
+writes the JSON object of names and values. `fish`, `pwsh`, `tcsh`, `elvish`,
+`murex`, `vim`, `gha`, `systemd`, and `gzenv` are absent, so `hook fish` and
+`export fish` fail with `UnknownShell`.
+
+Encoding and schema:
+
+- `DIRENV_DIFF` is a versioned base64 blob of this project's before/after maps
+  (`src/EnvDiff.zig`). It is not direnv's gzenv, so a shell activated by direnv
+  cannot hand its loaded environment to zirenv, or the reverse. The allow
+  store is compatible, so an already-allowed repository stays allowed.
+- `dump` writes bash's `declare -x` block by default, and a flat JSON object
+  for `dump json`. `apply_dump` reads that block. direnv's `export` statements
+  and gzenv blobs do not apply.
+- `status --json` is generated from this project's structs. The current field
+  names match direnv's `config` and `state` objects, but key order and future
+  fields are not a compatibility promise.
+- `help 1` accepts `SHOW_PRIVATE` and ignores it. The private commands
+  (`apply_dump`, `show_dump`, `watch`, ...) still run when named, but the usage
+  text never lists them.
+- `warn_timeout` is accepted in `direnv.toml` because unknown keys do not fail
+  the parse. It is not acted on, and `status` does not print it.
+
+The version split is deliberate. `version` and `--version` print `2.38.2`, the
+direnv release whose behaviour this implements, because nix-direnv refuses to
+run below 2.21.3. The usage banner adds `(zirenv vX.Y.Z)`, and
+`version --build` prints `X.Y.Z` from `build.zig.zon`.
 
 ## License
 

@@ -78,12 +78,17 @@ fn getVersion(b: *std.Build) []const u8 {
     if (b.option([]const u8, "version", "The version to report")) |version| {
         return version;
     }
-    const git_describe = switch (b.runFallible(
-        &.{ "git", "describe", "--match", "v*.*.*", "--tags" },
-        .{ .stderr_behavior = .ignore },
-    )) {
-        .success => |stdout| stdout,
-        else => return "0.1.0",
-    };
-    return std.mem.trim(u8, git_describe, " \n\r");
+    return manifestVersion();
+}
+
+/// `build.zig.zon` is the one place the version is written down. The Nix build
+/// passes `-Dversion`, and a checkout with no matching tag must still report
+/// the same number as the package manifest rather than a git describe string.
+fn manifestVersion() []const u8 {
+    const manifest = @embedFile("build.zig.zon");
+    const key = ".version = \"";
+    const at = std.mem.find(u8, manifest, key) orelse return "0.0.0";
+    const start = at + key.len;
+    const end = std.mem.findScalarPos(u8, manifest, start, '"') orelse return "0.0.0";
+    return manifest[start..end];
 }

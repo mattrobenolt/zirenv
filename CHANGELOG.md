@@ -25,4 +25,5 @@
 - On a real `use flake` repo the activated environment matches direnv's, and
   activation is about 1.8x faster.
 - `version` reports 2.38.2 for compatibility; `version --build` reports this
-  project's version.
+  project's version from `build.zig.zon`. The usage banner identifies the
+  build as `direnv v2.38.2 (zirenv vX.Y.Z)`.

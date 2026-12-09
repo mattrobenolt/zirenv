@@ -142,10 +142,7 @@ fn run(
         },
     };
 
-    const name = command_name orelse {
-        try out.print("direnv v{s}\n", .{compat_version});
-        return help(out);
-    };
+    const name = command_name orelse return help(out);
 
     const config = try Config.init(gpa, io, env, self_path);
     switch (try parseCommand(name)) {
@@ -1385,6 +1382,7 @@ fn isTrue(value: []const u8) bool {
 }
 
 fn help(out: *Writer) !void {
+    try out.print("direnv v{s} (zirenv v{s})\n", .{ compat_version, version });
     try out.writeAll(
         \\Usage: direnv COMMAND [...ARGS]
         \\
@@ -1436,6 +1434,43 @@ test {
     _ = watch;
     _ = dotenv;
     _ = scan;
+}
+
+test "the usage banner names the compatibility and build versions" {
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try help(&out.writer);
+    const expected = try std.fmt.allocPrint(
+        testing.allocator,
+        "direnv v2.38.2 (zirenv v{s})\n",
+        .{version},
+    );
+    defer testing.allocator.free(expected);
+    try testing.expect(std.mem.startsWith(u8, out.written(), expected));
+    try testing.expect(std.mem.find(u8, out.written(), "Usage: direnv COMMAND") != null);
+}
+
+test "version stays machine parseable" {
+    var plain: Writer.Allocating = .init(testing.allocator);
+    defer plain.deinit();
+    var plain_cursor: cli.Args = .fromSlice(&.{});
+    try cmdVersion(&plain_cursor, &plain.writer);
+    try testing.expectEqualStrings("2.38.2\n", plain.written());
+
+    // nix-direnv probes the compatibility version and ignores the output.
+    var probe: Writer.Allocating = .init(testing.allocator);
+    defer probe.deinit();
+    var probe_cursor: cli.Args = .fromSlice(&.{"2.38.2"});
+    try cmdVersion(&probe_cursor, &probe.writer);
+    try testing.expectEqualStrings("", probe.written());
+
+    var build: Writer.Allocating = .init(testing.allocator);
+    defer build.deinit();
+    var build_cursor: cli.Args = .fromSlice(&.{"--build"});
+    try cmdVersion(&build_cursor, &build.writer);
+    const expected = try std.fmt.allocPrint(testing.allocator, "{s}\n", .{version});
+    defer testing.allocator.free(expected);
+    try testing.expectEqualStrings(expected, build.written());
 }
 
 test "version comparison is numeric" {
