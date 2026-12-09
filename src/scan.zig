@@ -70,10 +70,11 @@ pub fn functions(gpa: Allocator, text: []const u8) Allocator.Error![]Function {
     return found.toOwnedSlice(gpa);
 }
 
-/// One bit per function in the file. The stdlib is 66 functions, so the set
-/// fits in a stack value; a heap allocation here would be the only reason the
-/// emitter needs an allocator at all.
-const marks_capacity = 256;
+/// One bit per function in the file. The stdlib is 66 functions; 128 leaves
+/// room and keeps the set at two machine words, small enough to sit on the
+/// stack and cheap enough to copy. A file larger than this is an error, not a
+/// truncated closure.
+const marks_capacity = 128;
 const Marks = std.bit_set.Static(marks_capacity);
 
 pub const ClosureError = Allocator.Error || error{TooManyFunctions};
@@ -114,28 +115,30 @@ fn markReachable(
 ) error{TooManyFunctions}!void {
     if (list.len > marks_capacity) return error.TooManyFunctions;
 
-    // Marking on enqueue means a function is pushed at most once, so the
-    // stack is no larger than the file's function list and needs no allocator.
-    var pending: [marks_capacity]usize = undefined;
-    var pending_len: usize = 0;
     for (roots) |root| {
-        const index = indexOf(list, root) orelse continue;
-        if (marked.isSet(index)) continue;
-        marked.set(index);
-        pending[pending_len] = index;
-        pending_len += 1;
+        if (indexOf(list, root)) |index| marked.set(index);
     }
-    while (pending_len > 0) {
-        pending_len -= 1;
-        const index = pending[pending_len];
+
+    // The worklist is the bitset: expand the first marked function that is not
+    // expanded yet, until none is left. With a few dozen functions the scan is
+    // cheaper than a stack of indices, and it needs no storage beyond one more
+    // bitset.
+    var expanded: Marks = .empty;
+    while (firstUnexpanded(list.len, marked, &expanded)) |index| {
+        expanded.set(index);
         for (list, 0..) |other, candidate| {
             if (marked.isSet(candidate)) continue;
-            if (!mentions(list[index].body, other.name)) continue;
-            marked.set(candidate);
-            pending[pending_len] = candidate;
-            pending_len += 1;
+            if (mentions(list[index].body, other.name)) marked.set(candidate);
         }
     }
+}
+
+fn firstUnexpanded(len: usize, marked: *const Marks, expanded: *const Marks) ?usize {
+    var index: usize = 0;
+    while (index < len) : (index += 1) {
+        if (marked.isSet(index) and !expanded.isSet(index)) return index;
+    }
+    return null;
 }
 
 /// Whether the closure reaches a function that can run a name the scan cannot
