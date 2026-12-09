@@ -86,8 +86,9 @@ and an absent entry for every `.envrc` between the shell and the loaded one, so
 a nearer `.envrc` created while the shell stands still triggers a reload.
 
 zirenv also writes `DIRENV_WATCHES`, the same list in direnv's format: JSON,
-zlib, base64url. flake-env and nix-direnv read that variable. The hook reads the
-text form because a shell cannot inflate zlib with builtins.
+zlib, base64url. [flake-env](https://github.com/mattrobenolt/flake-env) and
+nix-direnv read that variable. The hook reads the text form because a shell
+cannot inflate zlib with builtins.
 
 ## Activation
 
