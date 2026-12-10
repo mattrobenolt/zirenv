@@ -10,6 +10,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Writer = Io.Writer;
 const EnvDiff = @import("EnvDiff.zig");
@@ -168,13 +169,13 @@ pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const Env
     // Everything here is a small string with the same lifetime: one line of
     // shell. The arena frees the lot at once, and a failing allocation leaves
     // no partial frees to get wrong.
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
+    var arena_allocator: ArenaAllocator = .init(gpa);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
 
     // Sorted so two runs of the same activation produce the same bytes. A
     // shell does not care, but a diff in a test does.
-    const names = try allocator.alloc([]const u8, diff.next.count() + diff.prev.count());
+    const names = try arena.alloc([]const u8, diff.next.count() + diff.prev.count());
     var count: usize = 0;
     for (diff.next.keys()) |key| {
         names[count] = key;
@@ -191,16 +192,16 @@ pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const Env
     for (names[0..count]) |key| {
         const value = diff.next.get(key);
         switch (kind) {
-            .bash, .zsh => try writePosixVar(writer, allocator, key, value),
-            .fish => try writeFishVar(writer, allocator, key, value),
+            .bash, .zsh => try writePosixVar(writer, arena, key, value),
+            .fish => try writeFishVar(writer, arena, key, value),
         }
     }
 }
 
-fn writePosixVar(writer: *Writer, allocator: Allocator, key: []const u8, value: ?[]const u8) !void {
-    const escaped_key = try escape(allocator, key);
+fn writePosixVar(writer: *Writer, arena: Allocator, key: []const u8, value: ?[]const u8) !void {
+    const escaped_key = try escape(arena, key);
     if (value) |text| {
-        const escaped_value = try escape(allocator, text);
+        const escaped_value = try escape(arena, text);
         try writer.print("export {s}={s};", .{ escaped_key, escaped_value });
     } else {
         try writer.print("unset {s};", .{escaped_key});
@@ -209,19 +210,19 @@ fn writePosixVar(writer: *Writer, allocator: Allocator, key: []const u8, value: 
 
 /// `PATH` is a list in fish, not a colon-separated string, so it is the one
 /// variable direnv's formatter splits. Everything else is a quoted scalar.
-fn writeFishVar(writer: *Writer, allocator: Allocator, key: []const u8, value: ?[]const u8) !void {
-    const escaped_key = try fishEscape(allocator, key);
+fn writeFishVar(writer: *Writer, arena: Allocator, key: []const u8, value: ?[]const u8) !void {
+    const escaped_key = try fishEscape(arena, key);
     if (value) |text| {
         if (mem.eql(u8, key, "PATH")) {
             try writer.writeAll("set -x -g PATH");
             var parts = mem.splitScalar(u8, text, ':');
             while (parts.next()) |part| {
-                try writer.print(" {s}", .{try fishEscape(allocator, part)});
+                try writer.print(" {s}", .{try fishEscape(arena, part)});
             }
             try writer.writeByte(';');
             return;
         }
-        const escaped_value = try fishEscape(allocator, text);
+        const escaped_value = try fishEscape(arena, text);
         try writer.print("set -x -g {s} {s};", .{ escaped_key, escaped_value });
     } else {
         try writer.print("set -e -g {s};", .{escaped_key});

@@ -11,6 +11,7 @@ const stdlib_source = @import("stdlib.zig").text;
 const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const testing = std.testing;
 const process = std.process;
@@ -35,23 +36,23 @@ pub const Error = error{ SpawnFailed, DumpFailed, TooManyFunctions } || Allocato
 const marker = "DIRENV_IN_ENVRC";
 
 pub fn run(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     rc_path: []const u8,
     rc_contents: []const u8,
     previous: *const process.Environ.Map,
 ) Error!Outcome {
-    const dump_path = try tempPath(gpa, io);
+    const dump_path = try tempPath(arena, io);
     defer Io.Dir.cwd().deleteFile(io, dump_path) catch |err| switch (err) {
         error.FileNotFound => {},
         else => std.log.debug("remove dump: {s}", .{@errorName(err)}),
     };
 
-    const libs = readLibs(gpa, io, config) catch &.{};
-    const skip_libs = try shouldSkipLibs(gpa, rc_contents, libs);
-    const script = try buildScript(gpa, config, rc_path, rc_contents, libs, skip_libs);
-    var child_env = try previous.clone(gpa);
+    const libs = readLibs(arena, io, config) catch &.{};
+    const skip_libs = try shouldSkipLibs(arena, rc_contents, libs);
+    const script = try buildScript(arena, config, rc_path, rc_contents, libs, skip_libs);
+    var child_env = try previous.clone(arena);
     child_env.put(marker, "1") catch return error.OutOfMemory;
     child_env.put("DIRENV_BASH", config.bash_path) catch return error.OutOfMemory;
     child_env.put("DIRENV_LOG_FORMAT", config.effectiveLogFormat()) catch return error.OutOfMemory;
@@ -104,11 +105,11 @@ pub fn run(
     // A missing dump means the shell died before the exit trap ran, which is
     // what `exit` inside an rc looks like. Keep the previous environment, as
     // direnv does, rather than unsetting everything.
-    const text = Io.Dir.cwd().readFileAlloc(io, dump_path, gpa, .limited(4 << 20)) catch {
-        return .{ .env = try previous.clone(gpa), .failed = failed };
+    const text = Io.Dir.cwd().readFileAlloc(io, dump_path, arena, .limited(4 << 20)) catch {
+        return .{ .env = try previous.clone(arena), .failed = failed };
     };
-    const env = declare.parse(gpa, text) catch {
-        return .{ .env = try previous.clone(gpa), .failed = failed };
+    const env = declare.parse(arena, text) catch {
+        return .{ .env = try previous.clone(arena), .failed = failed };
     };
     return .{ .env = env, .failed = failed };
 }
@@ -117,7 +118,7 @@ pub fn run(
 /// the rc names none of them, a ten-line bootstrap replaces it: source the rc
 /// in its own directory and dump `export -p` through the same trap.
 fn buildScript(
-    gpa: Allocator,
+    arena: Allocator,
     config: *const Config,
     rc_path: []const u8,
     rc_contents: []const u8,
@@ -130,11 +131,11 @@ fn buildScript(
     var body: []const u8 = stdlib_source;
     var subset: ?[]const u8 = null;
     if (!is_dotenv and !scan.needsEverything(rc_contents)) {
-        switch (try stdlibSubset(gpa, rc_contents, libs, skip_libs)) {
+        switch (try stdlibSubset(arena, rc_contents, libs, skip_libs)) {
             .bootstrap => {
                 // Nothing the stdlib defines is reachable, so the bootstrap is
                 // smaller than the smallest useful subset.
-                return gpa.print("{s}{s}", .{ prelude, bootstrap_script });
+                return arena.print("{s}{s}", .{ prelude, bootstrap_script });
             },
             .subset => |text| {
                 subset = text;
@@ -143,23 +144,23 @@ fn buildScript(
             .full => {},
         }
     }
-    defer if (subset) |text| gpa.free(text);
+    defer if (subset) |text| arena.free(text);
 
     // The stdlib is spliced in, not fetched by `eval "$(...)"`: one parse, one
     // process. The path inside it is escaped once, here.
-    const escaped_self = try shell.escape(gpa, config.self_path);
-    defer gpa.free(escaped_self);
+    const escaped_self = try shell.escape(arena, config.self_path);
+    defer arena.free(escaped_self);
     const rendered = try mem.replaceOwned(
         u8,
-        gpa,
+        arena,
         body,
         "__DIRENV_SELF__",
         escaped_self,
     );
-    defer gpa.free(rendered);
+    defer arena.free(rendered);
     const function_name = if (is_dotenv) "dotenv" else "source_env";
 
-    return gpa.print("{s}{s}\n__main__ {s} \"$1\"\n", .{ prelude, rendered, function_name });
+    return arena.print("{s}{s}\n__main__ {s} \"$1\"\n", .{ prelude, rendered, function_name });
 }
 
 const bootstrap_script =
@@ -200,82 +201,82 @@ const Stdlib = union(enum) {
 
 /// The stdlib reduced to the functions this rc can reach.
 fn stdlibSubset(
-    gpa: Allocator,
+    arena: Allocator,
     rc_contents: []const u8,
     libs: []const []const u8,
     skip_libs: bool,
 ) scan.ClosureError!Stdlib {
-    const list = try scan.functions(gpa, stdlib_source);
-    defer gpa.free(list);
+    const list = try scan.functions(arena, stdlib_source);
+    defer arena.free(list);
 
     var roots: std.ArrayList([]const u8) = .empty;
-    defer roots.deinit(gpa);
+    defer roots.deinit(arena);
     for (list) |function| {
-        if (scan.mentions(rc_contents, function.name)) try roots.append(gpa, function.name);
+        if (scan.mentions(rc_contents, function.name)) try roots.append(arena, function.name);
     }
     if (roots.items.len == 0 and skip_libs) return .bootstrap;
-    try roots.append(gpa, "__main__");
-    try roots.append(gpa, "source_env");
-    if (!skip_libs) try appendLibNames(gpa, &roots, list, libs);
+    try roots.append(arena, "__main__");
+    try roots.append(arena, "source_env");
+    if (!skip_libs) try appendLibNames(arena, &roots, list, libs);
 
     if (try scan.closureEvals(list, roots.items)) return .full;
-    return .{ .subset = try scan.emitClosure(gpa, stdlib_source, list, roots.items) };
+    return .{ .subset = try scan.emitClosure(arena, stdlib_source, list, roots.items) };
 }
 
 /// Every name the stdlib defines that appears anywhere in a library that is
 /// about to be sourced. One word pass over the library, then a lookup per name.
 fn appendLibNames(
-    gpa: Allocator,
+    arena: Allocator,
     roots: *std.ArrayList([]const u8),
     list: []const scan.Function,
     libs: []const []const u8,
 ) Allocator.Error!void {
     var words: scan.StringSet = .empty;
-    defer words.deinit(gpa);
+    defer words.deinit(arena);
     for (libs) |lib| {
-        var one = try scan.wordSet(gpa, lib);
-        defer one.deinit(gpa);
+        var one = try scan.wordSet(arena, lib);
+        defer one.deinit(arena);
         var iterator = one.keyIterator();
         while (iterator.next()) |word| {
-            try words.put(gpa, word.*, {});
+            try words.put(arena, word.*, {});
         }
     }
     for (list) |function| {
-        if (words.contains(function.name)) try roots.append(gpa, function.name);
+        if (words.contains(function.name)) try roots.append(arena, function.name);
     }
 }
 
-fn readLibs(gpa: Allocator, io: Io, config: *const Config) Allocator.Error![]const []const u8 {
+fn readLibs(arena: Allocator, io: Io, config: *const Config) Allocator.Error![]const []const u8 {
     var libs: std.ArrayList([]const u8) = .empty;
-    const lib_dir = try Io.Dir.path.join(gpa, &.{ config.conf_dir, "lib" });
+    const lib_dir = try Io.Dir.path.join(arena, &.{ config.conf_dir, "lib" });
     var dir = Io.Dir.cwd().openDir(io, lib_dir, .{ .iterate = true }) catch
-        return libs.toOwnedSlice(gpa);
+        return libs.toOwnedSlice(arena);
     defer dir.close(io);
 
     var iterator = dir.iterate();
-    while (iterator.next(io) catch return libs.toOwnedSlice(gpa)) |entry| {
+    while (iterator.next(io) catch return libs.toOwnedSlice(arena)) |entry| {
         if (!mem.endsWith(u8, entry.name, ".sh")) continue;
-        const path = try Io.Dir.path.join(gpa, &.{ lib_dir, entry.name });
+        const path = try Io.Dir.path.join(arena, &.{ lib_dir, entry.name });
         // Home-manager installs a shim as `lib/flake-env.sh` pointing into the
         // nix store. The iterator reports the link, not its target, so stat
         // through it before deciding this is a library.
         const stat = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
         if (stat.kind != .file) continue;
-        const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch continue;
-        try libs.append(gpa, text);
+        const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(8 << 20)) catch continue;
+        try libs.append(arena, text);
     }
-    return libs.toOwnedSlice(gpa);
+    return libs.toOwnedSlice(arena);
 }
 
 fn shouldSkipLibs(
-    gpa: Allocator,
+    arena: Allocator,
     rc_contents: []const u8,
     libs: []const []const u8,
 ) Allocator.Error!bool {
     if (scan.needsEverything(rc_contents)) return false;
     for (libs) |lib| {
-        const names = try scan.functionNames(gpa, lib);
-        defer gpa.free(names);
+        const names = try scan.functionNames(arena, lib);
+        defer arena.free(names);
         if (scan.mentionsAny(rc_contents, names)) return false;
     }
     return true;
@@ -283,10 +284,10 @@ fn shouldSkipLibs(
 
 /// A dump file keeps a background process that inherits fd 3 from blocking the
 /// read, which a pipe does not.
-fn tempPath(gpa: Allocator, io: Io) Allocator.Error![]const u8 {
+fn tempPath(arena: Allocator, io: Io) Allocator.Error![]const u8 {
     var random: [8]u8 = undefined;
     io.random(&random);
-    return gpa.print("/tmp/direnv-export-{x}.env", .{random});
+    return arena.print("/tmp/direnv-export-{x}.env", .{random});
 }
 
 test "a plain rc gets the bootstrap, not the stdlib" {
@@ -307,12 +308,12 @@ test "a strict rc gets errexit before anything else" {
 
 test "a .env file always gets the full stdlib" {
     const gpa = testing.allocator;
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-    var env: process.Environ.Map = .init(allocator);
-    var config: Config = try testConfig(allocator, testing.io, &env);
-    const script = try buildScript(allocator, &config, "/repo/.env", "A=1\n", &.{}, true);
+    var arena_allocator: ArenaAllocator = .init(gpa);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var env: process.Environ.Map = .init(arena);
+    var config: Config = try testConfig(arena, testing.io, &env);
+    const script = try buildScript(arena, &config, "/repo/.env", "A=1\n", &.{}, true);
     try testing.expect(mem.endsWith(u8, script, "__main__ dotenv \"$1\"\n"));
 }
 
@@ -356,9 +357,9 @@ test "an rc that dispatches through layout keeps every layout" {
 }
 
 test "a symlinked lib is read through the link" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const gpa = arena.allocator();
+    var arena_allocator: ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(testing.io, "lib");
@@ -368,33 +369,33 @@ test "a symlinked lib is read through the link" {
     });
     try tmp.dir.symLink(testing.io, "../target.sh", "lib/flake-env.sh", .{});
 
-    var env: process.Environ.Map = .init(gpa);
+    var env: process.Environ.Map = .init(arena);
     defer env.deinit();
     try env.put("HOME", "/tmp");
-    try env.put("DIRENV_CONFIG", try gpa.print(
+    try env.put("DIRENV_CONFIG", try arena.print(
         ".zig-cache/tmp/{s}",
         .{tmp.sub_path[0..]},
     ));
-    const config: Config = try .init(gpa, testing.io, &env, "/bin/direnv");
+    const config: Config = try .init(arena, testing.io, &env, "/bin/direnv");
 
-    const libs = try readLibs(gpa, testing.io, &config);
+    const libs = try readLibs(arena, testing.io, &config);
     try testing.expectEqual(@as(usize, 1), libs.len);
     try testing.expect(mem.find(u8, libs[0], "FROM_SHIM") != null);
 }
 
 /// Builds a script in an arena, the way a command allocates for its lifetime.
 fn scriptFor(rc_contents: []const u8, strict_env: bool) ![]const u8 {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const gpa = arena.allocator();
-    var env: process.Environ.Map = .init(gpa);
-    var config: Config = try testConfig(gpa, testing.io, &env);
+    var arena_allocator: ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var env: process.Environ.Map = .init(arena);
+    var config: Config = try testConfig(arena, testing.io, &env);
     config.strict_env = strict_env;
-    const script = try buildScript(gpa, &config, "/repo/.envrc", rc_contents, &.{}, true);
+    const script = try buildScript(arena, &config, "/repo/.envrc", rc_contents, &.{}, true);
     return testing.allocator.dupe(u8, script);
 }
 
-fn testConfig(gpa: Allocator, io: Io, env: *process.Environ.Map) !Config {
+fn testConfig(arena: Allocator, io: Io, env: *process.Environ.Map) !Config {
     try env.put("HOME", "/tmp");
-    return .init(gpa, io, env, "/bin/direnv");
+    return .init(arena, io, env, "/bin/direnv");
 }

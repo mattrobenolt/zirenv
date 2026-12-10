@@ -51,23 +51,23 @@ const stdlib = @import("stdlib.zig").text;
 const watch = @import("watch.zig");
 
 pub fn main(init: process.Init) !void {
-    const gpa = init.arena.allocator();
+    const arena = init.arena.allocator();
     const io = init.io;
-    const raw_args = try init.minimal.args.toSlice(gpa);
+    const raw_args = try init.minimal.args.toSlice(arena);
     const env = init.environ_map;
-    const self_path = process.executablePathAlloc(io, gpa) catch |err| blk: {
+    const self_path = process.executablePathAlloc(io, arena) catch |err| blk: {
         std.log.debug("executable path: {s}", .{@errorName(err)});
         break :blk "direnv";
     };
 
-    const tokens = try gpa.alloc([]const u8, raw_args.len);
+    const tokens = try arena.alloc([]const u8, raw_args.len);
     for (raw_args, 0..) |arg, index| tokens[index] = spelling(arg);
 
     var buffer: [16 * 1024]u8 = undefined;
     var file_writer: Io.File.Writer = .init(.stdout(), io, &buffer);
     const out = &file_writer.interface;
 
-    run(gpa, io, env, tokens, self_path, out) catch |err| {
+    run(arena, io, env, tokens, self_path, out) catch |err| {
         // A closed pipe (`zirenv status | head`) is not an error.
         if (err == error.WriteFailed) process.exit(0);
         // The message is the only thing that matters now; a failing flush of
@@ -140,7 +140,7 @@ fn parseCommand(name: []const u8) !Command {
 }
 
 fn run(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     tokens: []const []const u8,
@@ -168,32 +168,32 @@ fn run(
 
     timing_enabled = env.get("ZIRENV_TIMING") != null;
     timingStart(io);
-    const config: Config = try .init(gpa, io, env, self_path);
+    const config: Config = try .init(arena, io, env, self_path);
     lap("config");
     return switch (try parseCommand(name)) {
-        .allow, .permit, .grant => cmdAllow(gpa, io, &config, &cursor, .allow, out),
-        .block, .deny, .disallow, .revoke => cmdAllow(gpa, io, &config, &cursor, .deny, out),
-        .apply_dump, .@"apply-dump" => cmdApplyDump(gpa, io, env, &cursor, out),
-        .check_required, .@"check-required" => cmdCheckRequired(gpa, io, &config, &cursor, out),
-        .current => cmdCurrent(gpa, io, env, &cursor),
-        .dotenv => cmdDotenv(gpa, io, env, &cursor, out),
-        .dump => cmdDump(gpa, io, env, &cursor, out),
-        .edit => cmdEdit(gpa, io, env, &config, &cursor),
-        .exec => cmdExec(gpa, io, env, &config, &cursor, out),
-        .@"export" => cmdExport(gpa, io, env, &config, &cursor, out),
-        .fetchurl => cmdFetchurl(gpa, io, &config, &cursor, out),
+        .allow, .permit, .grant => cmdAllow(arena, io, &config, &cursor, .allow, out),
+        .block, .deny, .disallow, .revoke => cmdAllow(arena, io, &config, &cursor, .deny, out),
+        .apply_dump, .@"apply-dump" => cmdApplyDump(arena, io, env, &cursor, out),
+        .check_required, .@"check-required" => cmdCheckRequired(arena, io, &config, &cursor, out),
+        .current => cmdCurrent(arena, io, env, &cursor),
+        .dotenv => cmdDotenv(arena, io, env, &cursor, out),
+        .dump => cmdDump(arena, io, env, &cursor, out),
+        .edit => cmdEdit(arena, io, env, &config, &cursor),
+        .exec => cmdExec(arena, io, env, &config, &cursor, out),
+        .@"export" => cmdExport(arena, io, env, &config, &cursor, out),
+        .fetchurl => cmdFetchurl(arena, io, &config, &cursor, out),
         .help => help(out),
-        .hook => cmdHook(gpa, self_path, &cursor, out),
+        .hook => cmdHook(arena, self_path, &cursor, out),
         .log => cmdLog(&config, &cursor),
-        .prune => cmdPrune(gpa, io, &config, out),
-        .reload => cmdReload(gpa, io, &config),
-        .show_dump, .@"show-dump" => cmdShowDump(gpa, io, env, &cursor, out),
-        .status => cmdStatus(gpa, io, env, &config, &cursor, out),
-        .stdlib => cmdStdlib(gpa, self_path, out),
+        .prune => cmdPrune(arena, io, &config, out),
+        .reload => cmdReload(arena, io, &config),
+        .show_dump, .@"show-dump" => cmdShowDump(arena, io, env, &cursor, out),
+        .status => cmdStatus(arena, io, env, &config, &cursor, out),
+        .stdlib => cmdStdlib(arena, self_path, out),
         .version => cmdVersion(&cursor, out),
-        .watch, .watch_dir, .@"watch-dir" => cmdWatch(gpa, io, env, &cursor, out),
-        .watch_list, .@"watch-list" => cmdWatchList(gpa, io, env, &cursor, out),
-        .watch_print, .@"watch-print" => cmdWatchPrint(gpa, io, env, &cursor, out),
+        .watch, .watch_dir, .@"watch-dir" => cmdWatch(arena, io, env, &cursor, out),
+        .watch_list, .@"watch-list" => cmdWatchList(arena, io, env, &cursor, out),
+        .watch_print, .@"watch-print" => cmdWatchPrint(arena, io, env, &cursor, out),
     };
 }
 
@@ -207,20 +207,20 @@ fn firstPositional(cursor: *cli.Args) !?[]const u8 {
     return null;
 }
 
-fn restPositionals(gpa: Allocator, cursor: *cli.Args) ![]const []const u8 {
+fn restPositionals(arena: Allocator, cursor: *cli.Args) ![]const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
     while (cursor.next()) |token| switch (token) {
-        .positional => |value| try list.append(gpa, value),
+        .positional => |value| try list.append(arena, value),
         .option => return error.UnknownOption,
     };
-    return list.toOwnedSlice(gpa);
+    return list.toOwnedSlice(arena);
 }
 
 /// Everything left, unclassified. `exec` hands its tail to another command.
-fn restRaw(gpa: Allocator, cursor: *cli.Args) ![]const []const u8 {
+fn restRaw(arena: Allocator, cursor: *cli.Args) ![]const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
-    while (cursor.nextRaw()) |value| try list.append(gpa, value);
-    return list.toOwnedSlice(gpa);
+    while (cursor.nextRaw()) |value| try list.append(arena, value);
+    return list.toOwnedSlice(arena);
 }
 
 /// True when the cursor holds nothing but this switch.
@@ -241,7 +241,7 @@ fn takeFlag(cursor: *cli.Args, long: []const u8, short: ?u8) !bool {
 // ---------------------------------------------------------------------------
 
 fn cmdExport(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     config: *const Config,
@@ -257,82 +257,82 @@ fn cmdExport(
     }
 
     lap("preamble");
-    const to_load = try Rc.findPath(gpa, io, config);
+    const to_load = try Rc.findPath(arena, io, config);
     lap("find");
     const loaded_path = env.get("DIRENV_FILE");
 
     if (to_load != null and loaded_path != null and mem.eql(u8, to_load.?, loaded_path.?)) {
-        if (!try reloadNeeded(gpa, io, env)) {
+        if (!try reloadNeeded(arena, io, env)) {
             // The rc still applies; only the directory moved. Record where the
             // shell is now so the hook stops forking here.
-            if (!as_json) try writePwd(gpa, io, out, config, env, kind);
+            if (!as_json) try writePwd(arena, io, out, config, env, kind);
             return;
         }
     }
 
-    const previous = try revert(gpa, env);
+    const previous = try revert(arena, env);
     const new_env = if (to_load) |path|
-        try loadRc(gpa, io, config, path, &previous)
+        try loadRc(arena, io, config, path, &previous)
     else
-        try unload(gpa, io, config, &previous);
+        try unload(arena, io, config, &previous);
 
     lap("load");
-    const diff: EnvDiff = try .build(gpa, env, &new_env);
-    if (as_json) return writeJsonExport(gpa, out, &diff);
-    try shell.writeExport(out, gpa, kind, &diff);
+    const diff: EnvDiff = try .build(arena, env, &new_env);
+    if (as_json) return writeJsonExport(arena, out, &diff);
+    try shell.writeExport(out, arena, kind, &diff);
     lap("emit");
 }
 
 /// A directory change inside the same project invokes the binary with nothing
 /// actually changed. The watch list is the same question the hook asks, with
 /// real `stat` calls instead of `[[ -nt ]]`.
-fn reloadNeeded(gpa: Allocator, io: Io, env: *const process.Environ.Map) !bool {
+fn reloadNeeded(arena: Allocator, io: Io, env: *const process.Environ.Map) !bool {
     const stamp_path = env.get("DIRENV_STAMP") orelse return true;
     const stamp_mtime = watch.stampTime(io, stamp_path) orelse return true;
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = (try watch.parseInherited(
-        gpa,
+        arena,
         io,
         env.get("DIRENV_WATCHES") orelse "",
     )) orelse return true;
-    try appendEntries(gpa, &entries, inherited);
+    try appendEntries(arena, &entries, inherited);
     // During an rc the stdlib accumulates into TEXT; the exported value is the
     // same +/- list the hook reads.
     const text = try watch.parseText(
-        gpa,
+        arena,
         io,
         env.get("DIRENV_WATCHES_TEXT") orelse "",
     );
-    try appendEntries(gpa, &entries, text);
+    try appendEntries(arena, &entries, text);
     return watch.stale(io, entries.items, stamp_mtime);
 }
 
 /// Appends entries whose paths are already absolute, skipping duplicates.
 fn appendEntries(
-    gpa: Allocator,
+    arena: Allocator,
     entries: *std.ArrayList(watch.Entry),
     list: []const watch.Entry,
 ) Allocator.Error!void {
     for (list) |entry| {
         if (findEntry(entries.items, entry.path) != null) continue;
-        try entries.append(gpa, entry);
+        try entries.append(arena, entry);
     }
 }
 
-fn revert(gpa: Allocator, env: *const process.Environ.Map) !process.Environ.Map {
-    const stored = env.get("DIRENV_DIFF") orelse return env.clone(gpa);
-    const diff = EnvDiff.deserialize(gpa, stored) catch return env.clone(gpa);
-    return diff.revert(gpa, env);
+fn revert(arena: Allocator, env: *const process.Environ.Map) !process.Environ.Map {
+    const stored = env.get("DIRENV_DIFF") orelse return env.clone(arena);
+    const diff = EnvDiff.deserialize(arena, stored) catch return env.clone(arena);
+    return diff.revert(arena, env);
 }
 
 fn loadRc(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     path: []const u8,
     previous: *const process.Environ.Map,
 ) !process.Environ.Map {
-    const rc: Rc = try .fromPath(gpa, io, config, path);
+    const rc: Rc = try .fromPath(arena, io, config, path);
 
     switch (rc.status(io)) {
         .allowed => {},
@@ -341,29 +341,29 @@ fn loadRc(
                 rc.path,
                 Io.Dir.path.basename(config.self_path),
             });
-            return blockedContext(gpa, io, config, rc.path, previous);
+            return blockedContext(arena, io, config, rc.path, previous);
         },
-        .denied => return blockedContext(gpa, io, config, rc.path, previous),
+        .denied => return blockedContext(arena, io, config, rc.path, previous),
     }
 
-    const outcome = try activate.run(gpa, io, config, rc.path, rc.contents, previous);
+    const outcome = try activate.run(arena, io, config, rc.path, rc.contents, previous);
     var new_env = outcome.env;
 
     if (!config.hide_env_diff) {
-        const shown: EnvDiff = try .build(gpa, previous, &new_env);
-        try logDiff(gpa, config, &shown);
+        const shown: EnvDiff = try .build(arena, previous, &new_env);
+        try logDiff(arena, config, &shown);
     }
     if (outcome.failed) print("direnv: error loading {s}\n", .{rc.path});
 
-    try recordContext(gpa, io, config, &new_env, rc.path, previous);
+    try recordContext(arena, io, config, &new_env, rc.path, previous);
     return new_env;
 }
 
 /// The diff as a JSON object, the way `direnv export json` prints it: a value
 /// for every variable to set, and `null` for every variable to unset.
-fn writeJsonExport(gpa: Allocator, out: *Writer, diff: *const EnvDiff) !void {
-    const names = try gpa.alloc([]const u8, diff.next.count() + diff.prev.count());
-    defer gpa.free(names);
+fn writeJsonExport(arena: Allocator, out: *Writer, diff: *const EnvDiff) !void {
+    const names = try arena.alloc([]const u8, diff.next.count() + diff.prev.count());
+    defer arena.free(names);
     var count: usize = 0;
     for (diff.next.keys()) |key| {
         names[count] = key;
@@ -398,26 +398,26 @@ fn writeJsonExport(gpa: Allocator, out: *Writer, diff: *const EnvDiff) !void {
 /// A blocked rc still records where it looked, so the prompt does not ask
 /// again until the file or the approval changes.
 fn blockedContext(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     path: []const u8,
     previous: *const process.Environ.Map,
 ) !process.Environ.Map {
-    var new_env = try previous.clone(gpa);
-    try recordContext(gpa, io, config, &new_env, path, previous);
+    var new_env = try previous.clone(arena);
+    try recordContext(arena, io, config, &new_env, path, previous);
     return new_env;
 }
 
 /// Leaving a directory: the previous environment, with every `DIRENV_*` name
 /// gone, plus the record that says "I looked and there is no rc here".
 fn unload(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     previous: *const process.Environ.Map,
 ) !process.Environ.Map {
-    var new_env = try previous.clone(gpa);
+    var new_env = try previous.clone(arena);
     var index: usize = 0;
     while (index < new_env.count()) {
         const key = new_env.keys()[index];
@@ -428,29 +428,29 @@ fn unload(
         index += 1;
     }
 
-    const entries = try absentRcWatches(gpa, config);
-    const stamp = try watch.writeStamp(gpa, io, config.cache_dir, config.work_dir);
-    try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{config.work_dir}));
+    const entries = try absentRcWatches(arena, config);
+    const stamp = try watch.writeStamp(arena, io, config.cache_dir, config.work_dir);
+    try new_env.put("DIRENV_DIR", try arena.print("-{s}", .{config.work_dir}));
     try new_env.put("DIRENV_PWD", shellPwd(io, config));
-    try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, entries));
-    try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, entries));
+    try new_env.put("DIRENV_WATCHES", try watch.renderBlob(arena, io, entries));
+    try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(arena, entries));
     try new_env.put("DIRENV_STAMP", stamp);
     return new_env;
 }
 
 /// Every directory the search walked, recorded as ".envrc absent", so an rc
 /// that appears later in one of them still triggers a reload.
-fn absentRcWatches(gpa: Allocator, config: *const Config) ![]watch.Entry {
+fn absentRcWatches(arena: Allocator, config: *const Config) ![]watch.Entry {
     var entries: std.ArrayList(watch.Entry) = .empty;
     var dir = config.work_dir;
     while (true) {
-        try entries.append(gpa, .{
-            .path = try Io.Dir.path.join(gpa, &.{ dir, ".envrc" }),
+        try entries.append(arena, .{
+            .path = try Io.Dir.path.join(arena, &.{ dir, ".envrc" }),
             .existed = false,
         });
         if (config.load_dotenv) {
-            try entries.append(gpa, .{
-                .path = try Io.Dir.path.join(gpa, &.{ dir, ".env" }),
+            try entries.append(arena, .{
+                .path = try Io.Dir.path.join(arena, &.{ dir, ".env" }),
                 .existed = false,
             });
         }
@@ -458,13 +458,13 @@ fn absentRcWatches(gpa: Allocator, config: *const Config) ![]watch.Entry {
         if (mem.eql(u8, parent, dir)) break;
         dir = parent;
     }
-    return entries.toOwnedSlice(gpa);
+    return entries.toOwnedSlice(arena);
 }
 
 /// The four names every activated shell carries, plus the stamp and the watch
 /// list the hook reads.
 fn recordContext(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     new_env: *process.Environ.Map,
@@ -472,24 +472,24 @@ fn recordContext(
     previous: *const process.Environ.Map,
 ) !void {
     const dir = Io.Dir.path.dirname(path) orelse "/";
-    try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{dir}));
+    try new_env.put("DIRENV_DIR", try arena.print("-{s}", .{dir}));
     try new_env.put("DIRENV_FILE", path);
     try new_env.put("DIRENV_PWD", shellPwd(io, config));
-    const watched = normaliseWatches(gpa, io, config, new_env, dir) catch
-        try absentRcWatches(gpa, config);
-    try new_env.put("DIRENV_WATCHES", try watch.renderBlob(gpa, io, watched));
-    try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, watched));
-    try new_env.put("DIRENV_STAMP", try watch.writeStamp(gpa, io, config.cache_dir, path));
+    const watched = normaliseWatches(arena, io, config, new_env, dir) catch
+        try absentRcWatches(arena, config);
+    try new_env.put("DIRENV_WATCHES", try watch.renderBlob(arena, io, watched));
+    try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(arena, watched));
+    try new_env.put("DIRENV_STAMP", try watch.writeStamp(arena, io, config.cache_dir, path));
 
-    var stored: EnvDiff = try .build(gpa, previous, new_env);
-    try new_env.put("DIRENV_DIFF", try stored.serialize(gpa));
+    var stored: EnvDiff = try .build(arena, previous, new_env);
+    try new_env.put("DIRENV_DIFF", try stored.serialize(arena));
 }
 
 /// Turns the paths the rc appended into the absolute, existence-tagged list the
 /// hook compares against the stamp. The compressed blob is what a library
 /// wrote; the plain list is what `watch_file` accumulated.
 fn normaliseWatches(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     new_env: *process.Environ.Map,
@@ -497,39 +497,39 @@ fn normaliseWatches(
 ) ![]watch.Entry {
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
-        gpa,
+        arena,
         io,
         new_env.get("DIRENV_WATCHES") orelse "",
     );
     if (inherited) |list| {
-        try appendResolved(gpa, io, rc_dir, &entries, list);
+        try appendResolved(arena, io, rc_dir, &entries, list);
     } else {
         // Do not turn another tool's encoding into a file name. The rc will
         // rebuild the list below.
         print("direnv: ignoring DIRENV_WATCHES in an unknown format\n", .{});
     }
     const text = try watch.parseText(
-        gpa,
+        arena,
         io,
         new_env.get("DIRENV_WATCHES_TEXT") orelse "",
     );
-    try appendResolved(gpa, io, rc_dir, &entries, text);
+    try appendResolved(arena, io, rc_dir, &entries, text);
 
     // The rc itself is always watched, so editing it reloads.
     if (!hasPath(entries.items, new_env.get("DIRENV_FILE") orelse "")) {
         if (new_env.get("DIRENV_FILE")) |rc_path| {
-            try entries.append(gpa, .{ .path = rc_path, .existed = true });
+            try entries.append(arena, .{ .path = rc_path, .existed = true });
         }
     }
-    try appendAncestorWatches(gpa, io, config, &entries, rc_dir);
-    return entries.toOwnedSlice(gpa);
+    try appendAncestorWatches(arena, io, config, &entries, rc_dir);
+    return entries.toOwnedSlice(arena);
 }
 
 /// Records `<dir>/.envrc` (and `.env` when dotenv is on) for every directory
 /// between the shell and the rc. A nearer rc created while the shell stands
 /// still changes one of them from absent to present, which the hook notices.
 fn appendAncestorWatches(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     entries: *std.ArrayList(watch.Entry),
@@ -537,14 +537,14 @@ fn appendAncestorWatches(
 ) !void {
     var dir = config.work_dir;
     while (!mem.eql(u8, dir, rc_dir) and !mem.eql(u8, dir, "/")) {
-        const rc = try Io.Dir.path.join(gpa, &.{ dir, ".envrc" });
+        const rc = try Io.Dir.path.join(arena, &.{ dir, ".envrc" });
         if (!hasPath(entries.items, rc)) {
-            try entries.append(gpa, .{ .path = rc, .existed = exists(io, rc) });
+            try entries.append(arena, .{ .path = rc, .existed = exists(io, rc) });
         }
         if (config.load_dotenv) {
-            const env = try Io.Dir.path.join(gpa, &.{ dir, ".env" });
+            const env = try Io.Dir.path.join(arena, &.{ dir, ".env" });
             if (!hasPath(entries.items, env)) {
-                try entries.append(gpa, .{ .path = env, .existed = exists(io, env) });
+                try entries.append(arena, .{ .path = env, .existed = exists(io, env) });
             }
         }
         dir = Io.Dir.path.dirname(dir) orelse "/";
@@ -571,7 +571,7 @@ fn shellPwd(io: Io, config: *const Config) []const u8 {
 /// this value instead of the rc's directory, because a subdirectory of the rc
 /// still has the same rc loaded.
 fn writePwd(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     out: *Writer,
     config: *const Config,
@@ -582,13 +582,13 @@ fn writePwd(
     if (mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
     switch (kind) {
         .bash, .zsh => {
-            const escaped = try shell.escape(gpa, pwd);
-            defer gpa.free(escaped);
+            const escaped = try shell.escape(arena, pwd);
+            defer arena.free(escaped);
             try out.print("export DIRENV_PWD={s};", .{escaped});
         },
         .fish => {
-            const escaped = try shell.fishEscape(gpa, pwd);
-            defer gpa.free(escaped);
+            const escaped = try shell.fishEscape(arena, pwd);
+            defer arena.free(escaped);
             try out.print("set -x -g 'DIRENV_PWD' {s};", .{escaped});
         },
     }
@@ -600,7 +600,7 @@ fn writePwd(
 /// rc's own directory, not the shell's. `source_env` moves bash there, so
 /// `watch_file extra.txt` in a project subdirectory watches the right file.
 fn appendResolved(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     rc_dir: []const u8,
     entries: *std.ArrayList(watch.Entry),
@@ -610,9 +610,9 @@ fn appendResolved(
         const full = if (Io.Dir.path.isAbsolute(entry.path))
             entry.path
         else
-            try Io.Dir.path.join(gpa, &.{ rc_dir, entry.path });
+            try Io.Dir.path.join(arena, &.{ rc_dir, entry.path });
         if (findEntry(entries.items, full) != null) continue;
-        try entries.append(gpa, .{ .path = full, .existed = exists(io, full) });
+        try entries.append(arena, .{ .path = full, .existed = exists(io, full) });
     }
 }
 
@@ -639,31 +639,27 @@ fn exists(io: Io, path: []const u8) bool {
 /// removed, then changed, each group sorted by name, and `DIRENV_` internals
 /// dropped. Silenced by an empty log format or a `^$` filter, the same two
 /// switches direnv's `logStatus` answers to.
-fn logDiff(gpa: Allocator, config: *const Config, diff: *const EnvDiff) !void {
+fn logDiff(arena: Allocator, config: *const Config, diff: *const EnvDiff) !void {
     if (!diff.any()) return;
     const format = config.effectiveLogFormat();
     if (format.len == 0) return;
 
     // One line, one lifetime: the sigils, the joined text, and the list all
-    // go when the arena does.
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
+    // live on the command's arena.
     var parts: std.ArrayList([]const u8) = .empty;
     for (diff.prev.keys()) |key| {
         if (isDirenvKey(key)) continue;
         if (diff.next.get(key) != null) continue;
-        try parts.append(allocator, try allocator.print("-{s}", .{key}));
+        try parts.append(arena, try arena.print("-{s}", .{key}));
     }
     for (diff.next.keys()) |key| {
         if (isDirenvKey(key)) continue;
         const sigil: u8 = if (diff.prev.get(key) != null) '~' else '+';
-        try parts.append(allocator, try allocator.print("{c}{s}", .{ sigil, key }));
+        try parts.append(arena, try arena.print("{c}{s}", .{ sigil, key }));
     }
     mem.sort([]const u8, parts.items, {}, lessThan);
 
-    const joined = try mem.join(allocator, " ", parts.items);
+    const joined = try mem.join(arena, " ", parts.items);
     if (mem.find(u8, format, "%s")) |at| {
         print("{s}export {s}{s}\n", .{ format[0..at], joined, format[at + 2 ..] });
     } else {
@@ -687,7 +683,7 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 /// apply. The default is the `declare -x` block bash itself prints, so
 /// `apply_dump` and `dump` need no shared binary.
 fn cmdDump(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
@@ -703,16 +699,16 @@ fn cmdDump(
         const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.DumpFailed;
         defer file.close(io);
         var file_writer: Io.File.Writer = .init(file, io, &file_writer_buffer);
-        try writeDump(gpa, env, json, &file_writer.interface);
+        try writeDump(arena, env, json, &file_writer.interface);
         try file_writer.interface.flush();
         return;
     }
-    try writeDump(gpa, env, json, out);
+    try writeDump(arena, env, json, out);
 }
 
-fn writeDump(gpa: Allocator, env: *const process.Environ.Map, json: bool, out: *Writer) !void {
-    const names = try gpa.alloc([]const u8, env.count());
-    defer gpa.free(names);
+fn writeDump(arena: Allocator, env: *const process.Environ.Map, json: bool, out: *Writer) !void {
+    const names = try arena.alloc([]const u8, env.count());
+    defer arena.free(names);
     for (env.keys(), 0..) |key, index| names[index] = key;
     mem.sort([]const u8, names, {}, sortedLessThan);
 
@@ -728,7 +724,7 @@ fn writeDump(gpa: Allocator, env: *const process.Environ.Map, json: bool, out: *
             try out.writeByte('"');
         } else {
             try out.print("declare -x {s}=", .{key});
-            try writeDeclareValue(gpa, out, value);
+            try writeDeclareValue(arena, out, value);
             try out.writeByte('\n');
         }
     }
@@ -751,7 +747,7 @@ fn writeJsonString(out: *Writer, text: []const u8) !void {
 
 /// The inverse of the parser in `declare.zig`: printable values are double
 /// quoted, anything else uses the ANSI form.
-fn writeDeclareValue(gpa: Allocator, out: *Writer, value: []const u8) !void {
+fn writeDeclareValue(arena: Allocator, out: *Writer, value: []const u8) !void {
     var plain = true;
     for (value) |byte| {
         if (byte < 0x20 or byte > 0x7e or byte == '"' or byte == '\\') plain = false;
@@ -774,26 +770,26 @@ fn writeDeclareValue(gpa: Allocator, out: *Writer, value: []const u8) !void {
         } else try out.writeByte(byte),
     };
     try out.writeByte('\'');
-    _ = gpa;
+    _ = arena;
 }
 
 fn cmdApplyDump(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
     const path = try firstPositional(cursor) orelse return error.InvalidArguments;
-    const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch
+    const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(8 << 20)) catch
         return error.DumpFailed;
-    const dumped = try declare.parse(gpa, text);
-    const diff: EnvDiff = try .build(gpa, env, &dumped);
-    try shell.writeExport(out, gpa, .bash, &diff);
+    const dumped = try declare.parse(arena, text);
+    const diff: EnvDiff = try .build(arena, env, &dumped);
+    try shell.writeExport(out, arena, .bash, &diff);
 }
 
 fn cmdShowDump(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
@@ -801,7 +797,7 @@ fn cmdShowDump(
 ) !void {
     const input = try firstPositional(cursor) orelse return error.InvalidArguments;
 
-    if (EnvDiff.deserialize(gpa, input)) |diff| {
+    if (EnvDiff.deserialize(arena, input)) |diff| {
         try out.writeAll("# previous\n");
         for (diff.prev.keys(), diff.prev.values()) |key, value| {
             try out.print("export {s}={s}\n", .{ key, value });
@@ -820,16 +816,16 @@ fn cmdShowDump(
     // direnv's own JSON gives it. Key order is alphabetical because Go sorts
     // map keys, and that is why `path` comes last.
     var entries: std.ArrayList(watch.Entry) = .empty;
-    const inherited = try watch.parseInherited(gpa, io, input);
-    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    const inherited = try watch.parseInherited(arena, io, input);
+    if (inherited) |list| try appendEntries(arena, &entries, list);
     // During an rc, nix-direnv asks after `watch_file` has run, when the new
     // paths are only in the plain list.
     const text = try watch.parseText(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES_TEXT", ""),
     );
-    try appendEntries(gpa, &entries, text);
+    try appendEntries(arena, &entries, text);
 
     try out.writeAll("[\n");
     for (entries.items, 0..) |entry, index| {
@@ -852,7 +848,7 @@ fn cmdShowDump(
 /// `watch-print [--null]` lists what is watched, for tools that want to look
 /// at the same set the hook does.
 fn cmdWatchPrint(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
@@ -861,17 +857,17 @@ fn cmdWatchPrint(
     const separator: u8 = if (try takeFlag(cursor, "null", null)) 0 else '\n';
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES", ""),
     );
-    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    if (inherited) |list| try appendEntries(arena, &entries, list);
     const text = try watch.parseText(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES_TEXT", ""),
     );
-    try appendEntries(gpa, &entries, text);
+    try appendEntries(arena, &entries, text);
     for (entries.items) |entry| {
         try out.writeAll(entry.path);
         try out.writeByte(separator);
@@ -882,7 +878,7 @@ fn cmdWatchPrint(
 /// tool that stats files itself would, and folds them into `DIRENV_WATCHES`.
 /// The mtime is ignored: staleness here is decided against the stamp file.
 fn cmdWatchList(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
@@ -892,22 +888,22 @@ fn cmdWatchList(
     const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
     var buffer: [8192]u8 = undefined;
     var reader = Io.File.stdin().reader(io, &buffer);
-    const text = reader.interface.allocRemaining(gpa, .limited(16 << 20)) catch "";
+    const text = reader.interface.allocRemaining(arena, .limited(16 << 20)) catch "";
 
     var entries: std.ArrayList(watch.Entry) = .empty;
-    defer entries.deinit(gpa);
+    defer entries.deinit(arena);
     const inherited = try watch.parseInherited(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES", ""),
     );
-    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    if (inherited) |list| try appendEntries(arena, &entries, list);
     const plain = try watch.parseText(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES_TEXT", ""),
     );
-    try appendEntries(gpa, &entries, plain);
+    try appendEntries(arena, &entries, plain);
 
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
@@ -915,35 +911,35 @@ fn cmdWatchList(
         const space = mem.findScalar(u8, line, ' ') orelse continue;
         const path = mem.trim(u8, line[space + 1 ..], " \t\r");
         if (path.len == 0) continue;
-        try entries.append(gpa, .{ .path = path, .existed = true });
+        try entries.append(arena, .{ .path = path, .existed = true });
     }
 
-    const rendered = try watch.renderBlob(gpa, io, entries.items);
-    const escaped = try shell.escape(gpa, rendered);
+    const rendered = try watch.renderBlob(arena, io, entries.items);
+    const escaped = try shell.escape(arena, rendered);
     _ = kind;
     try out.print("export DIRENV_WATCHES={s};", .{escaped});
 }
 
 /// `current <path>` exits 0 when the file has not changed since the last
 /// activation, and 1 when it has. It is what `show_dump` is to the debugger.
-fn cmdCurrent(gpa: Allocator, io: Io, env: *const process.Environ.Map, cursor: *cli.Args) !void {
+fn cmdCurrent(arena: Allocator, io: Io, env: *const process.Environ.Map, cursor: *cli.Args) !void {
     const path = try firstPositional(cursor) orelse return error.InvalidArguments;
     const stamp_path = env.get("DIRENV_STAMP") orelse process.exit(1);
     const stamp = watch.stampTime(io, stamp_path) orelse process.exit(1);
 
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES", ""),
     );
-    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    if (inherited) |list| try appendEntries(arena, &entries, list);
     const text = try watch.parseText(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES_TEXT", ""),
     );
-    try appendEntries(gpa, &entries, text);
+    try appendEntries(arena, &entries, text);
     for (entries.items) |entry| {
         if (!mem.eql(u8, entry.path, path)) continue;
         const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch process.exit(1);
@@ -958,40 +954,40 @@ fn cmdCurrent(gpa: Allocator, io: Io, env: *const process.Environ.Map, cursor: *
 /// Kept for scripts written against direnv; our stdlib calls the shell
 /// function instead.
 fn cmdWatch(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
     _ = try firstPositional(cursor); // the shell name, unused
-    const paths = try restPositionals(gpa, cursor);
+    const paths = try restPositionals(arena, cursor);
     if (paths.len == 0) return;
 
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES", ""),
     );
-    if (inherited) |list| try appendEntries(gpa, &entries, list);
+    if (inherited) |list| try appendEntries(arena, &entries, list);
     const text = try watch.parseText(
-        gpa,
+        arena,
         io,
         getOr(env, "DIRENV_WATCHES_TEXT", ""),
     );
-    try appendEntries(gpa, &entries, text);
+    try appendEntries(arena, &entries, text);
     for (paths) |path| {
-        try entries.append(gpa, .{ .path = path, .existed = true });
+        try entries.append(arena, .{ .path = path, .existed = true });
     }
 
-    const rendered = try watch.renderBlob(gpa, io, entries.items);
-    const escaped = try shell.escape(gpa, rendered);
+    const rendered = try watch.renderBlob(arena, io, entries.items);
+    const escaped = try shell.escape(arena, rendered);
     try out.print("export DIRENV_WATCHES={s};", .{escaped});
 }
 
 fn cmdDotenv(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     cursor: *cli.Args,
@@ -1000,15 +996,15 @@ fn cmdDotenv(
     _ = env;
     _ = try firstPositional(cursor); // the shell name, unused
     const target = try firstPositional(cursor) orelse ".env";
-    const text = Io.Dir.cwd().readFileAlloc(io, target, gpa, .limited(1 << 20)) catch
+    const text = Io.Dir.cwd().readFileAlloc(io, target, arena, .limited(1 << 20)) catch
         return error.FileNotFound;
-    var parsed = try dotenv.parse(gpa, text);
+    var parsed = try dotenv.parse(arena, text);
     defer parsed.deinit();
-    var empty: process.Environ.Map = .init(gpa);
+    var empty: process.Environ.Map = .init(arena);
     defer empty.deinit();
-    var diff: EnvDiff = try .build(gpa, &empty, &parsed);
+    var diff: EnvDiff = try .build(arena, &empty, &parsed);
     defer diff.deinit();
-    try shell.writeExport(out, gpa, .bash, &diff);
+    try shell.writeExport(out, arena, .bash, &diff);
 }
 
 /// `fetchurl <url> [sri-hash]` puts the body in the content-addressed store and
@@ -1016,7 +1012,7 @@ fn cmdDotenv(
 /// never on the prompt path, so a plain HTTPS GET with the platform CA bundle
 /// is enough.
 fn cmdFetchurl(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     cursor: *cli.Args,
@@ -1024,20 +1020,20 @@ fn cmdFetchurl(
 ) !void {
     const url = try firstPositional(cursor) orelse return error.InvalidArguments;
     const expected = try firstPositional(cursor);
-    const cas_dir = try Io.Dir.path.join(gpa, &.{ config.cache_dir, "cas" });
+    const cas_dir = try Io.Dir.path.join(arena, &.{ config.cache_dir, "cas" });
 
-    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
 
     if (expected) |hash| {
-        const file = try Io.Dir.path.join(gpa, &.{ cas_dir, try casName(gpa, hash) });
+        const file = try Io.Dir.path.join(arena, &.{ cas_dir, try casName(arena, hash) });
         if (exists(io, file)) {
             try out.print("{s}\n", .{file});
             return;
         }
     }
 
-    var body: Writer.Allocating = .init(gpa);
+    var body: Writer.Allocating = .init(arena);
     defer body.deinit();
     const result = client.fetch(.{
         .location = .{ .url = url },
@@ -1047,9 +1043,9 @@ fn cmdFetchurl(
 
     var digest: [Sha256.digest_length]u8 = undefined;
     Sha256.hash(body.written(), &digest, .{});
-    const encoded = try gpa.alloc(u8, Base64.encodedLen(digest.len));
+    const encoded = try arena.alloc(u8, Base64.encodedLen(digest.len));
     const payload = Base64.encode(encoded, &digest);
-    const hash_text = try gpa.print("sha256-{s}", .{payload});
+    const hash_text = try arena.print("sha256-{s}", .{payload});
 
     if (expected) |want| {
         if (!sriEqual(hash_text, want)) return error.HashMismatch;
@@ -1059,8 +1055,8 @@ fn cmdFetchurl(
         error.PathAlreadyExists => {},
         else => return error.FetchFailed,
     };
-    const name = try casName(gpa, hash_text);
-    const path = try Io.Dir.path.join(gpa, &.{ cas_dir, name });
+    const name = try casName(arena, hash_text);
+    const path = try Io.Dir.path.join(arena, &.{ cas_dir, name });
     // The store is immutable, so an existing entry is already the answer. It
     // is also mode 0500, which a second write would fail on.
     if (!exists(io, path)) {
@@ -1105,16 +1101,16 @@ fn sriEqual(left: []const u8, right: []const u8) bool {
 }
 
 fn cmdEdit(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     config: *const Config,
     cursor: *cli.Args,
 ) !void {
     const rc = if (try firstPositional(cursor)) |path|
-        try Rc.fromPath(gpa, io, config, path)
+        try Rc.fromPath(arena, io, config, path)
     else
-        (try Rc.find(gpa, io, config)) orelse return error.NoRcFound;
+        (try Rc.find(arena, io, config)) orelse return error.NoRcFound;
 
     const editor = env.get("EDITOR") orelse env.get("VISUAL") orelse "vi";
     var child = try process.spawn(io, .{
@@ -1128,7 +1124,7 @@ fn cmdEdit(
         .exited => |code| if (code != 0) return error.EditorFailed,
         else => return error.EditorFailed,
     }
-    try rc.allow(gpa, io);
+    try rc.allow(arena, io);
 }
 
 fn sortedLessThan(_: void, left: []const u8, right: []const u8) bool {
@@ -1188,16 +1184,16 @@ fn componentToInt(text: []const u8) u32 {
     return value;
 }
 
-fn cmdHook(gpa: Allocator, self_path: []const u8, cursor: *cli.Args, out: *Writer) !void {
+fn cmdHook(arena: Allocator, self_path: []const u8, cursor: *cli.Args, out: *Writer) !void {
     const target = try firstPositional(cursor) orelse "";
     const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
-    const text = try shell.hook(gpa, kind, self_path);
+    const text = try shell.hook(arena, kind, self_path);
     try out.writeAll(text);
 }
 
-fn cmdStdlib(gpa: Allocator, self_path: []const u8, out: *Writer) !void {
-    const escaped = try shell.escape(gpa, self_path);
-    const rendered = try mem.replaceOwned(u8, gpa, stdlib, "__DIRENV_SELF__", escaped);
+fn cmdStdlib(arena: Allocator, self_path: []const u8, out: *Writer) !void {
+    const escaped = try shell.escape(arena, self_path);
+    const rendered = try mem.replaceOwned(u8, arena, stdlib, "__DIRENV_SELF__", escaped);
     try out.writeAll(rendered);
     try out.writeByte('\n');
 }
@@ -1205,7 +1201,7 @@ fn cmdStdlib(gpa: Allocator, self_path: []const u8, out: *Writer) !void {
 const AllowAction = enum { allow, deny };
 
 fn cmdAllow(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     cursor: *cli.Args,
@@ -1214,20 +1210,20 @@ fn cmdAllow(
 ) !void {
     const path = try firstPositional(cursor);
     const rc: Rc = if (path) |given|
-        try Rc.fromPath(gpa, io, config, given)
+        try Rc.fromPath(arena, io, config, given)
     else
-        (try Rc.find(gpa, io, config)) orelse return error.NoRcFound;
+        (try Rc.find(arena, io, config)) orelse return error.NoRcFound;
 
     switch (action) {
         .allow => {
-            try rc.allow(gpa, io);
-            try allowRequired(gpa, io, config, rc.path);
+            try rc.allow(arena, io);
+            try allowRequired(arena, io, config, rc.path);
         },
         .deny => {
-            try rc.deny(gpa, io);
-            const dir = try Io.Dir.path.join(gpa, &.{
-                try config.allowedRequiredDir(gpa),
-                try Rc.pathHash(gpa, rc.path),
+            try rc.deny(arena, io);
+            const dir = try Io.Dir.path.join(arena, &.{
+                try config.allowedRequiredDir(arena),
+                try Rc.pathHash(arena, rc.path),
             });
             Io.Dir.cwd().deleteTree(io, dir) catch |err| {
                 std.log.debug("remove allowed-required: {s}", .{@errorName(err)});
@@ -1240,7 +1236,7 @@ fn cmdAllow(
 /// `require_allowed` hashes each relative path against a directory keyed by
 /// the rc's own path hash, and exports the ones still unapproved.
 fn cmdCheckRequired(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     cursor: *cli.Args,
@@ -1250,64 +1246,70 @@ fn cmdCheckRequired(
     const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
     _ = kind;
     const given_rc = try firstPositional(cursor) orelse return error.InvalidArguments;
-    const paths = try restPositionals(gpa, cursor);
+    const paths = try restPositionals(arena, cursor);
     if (paths.len == 0) return error.InvalidArguments;
-    const rc_path = try absolute(gpa, config.work_dir, given_rc);
+    const rc_path = try absolute(arena, config.work_dir, given_rc);
     const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
-    const base = try Io.Dir.path.join(gpa, &.{
-        try config.allowedRequiredDir(gpa),
-        try Rc.pathHash(gpa, rc_path),
+    const base = try Io.Dir.path.join(arena, &.{
+        try config.allowedRequiredDir(arena),
+        try Rc.pathHash(arena, rc_path),
     });
 
     var missing: std.ArrayList([]const u8) = .empty;
     for (paths) |relative| {
         if (Io.Dir.path.isAbsolute(relative) or mem.find(u8, relative, "..") != null) {
-            try rejectRequired(gpa, out, "path must be relative and inside the rc directory");
+            try rejectRequired(arena, out, "path must be relative and inside the rc directory");
             return;
         }
-        const absolute_path = try Io.Dir.path.join(gpa, &.{ rc_dir, relative });
-        const hash = Rc.contentsHash(gpa, io, absolute_path) catch {
-            try missing.append(gpa, relative);
+        const absolute_path = try Io.Dir.path.join(arena, &.{ rc_dir, relative });
+        const hash = Rc.contentsHash(arena, io, absolute_path) catch {
+            try missing.append(arena, relative);
             continue;
         };
-        const marker = try Io.Dir.path.join(gpa, &.{ base, hash });
-        if (!exists(io, marker)) try missing.append(gpa, relative);
+        const marker = try Io.Dir.path.join(arena, &.{ base, hash });
+        if (!exists(io, marker)) try missing.append(arena, relative);
     }
     if (missing.items.len == 0) return;
 
-    var joined: Writer.Allocating = .init(gpa);
+    var joined: Writer.Allocating = .init(arena);
     defer joined.deinit();
     for (missing.items, 0..) |path, index| {
         if (index != 0) try joined.writer.writeByte(':');
         try joined.writer.writeAll(path);
     }
-    const escaped = try shell.escape(gpa, joined.written());
+    const escaped = try shell.escape(arena, joined.written());
     try out.print("export DIRENV_REQUIRED={s};", .{escaped});
     const message = if (missing.items.len == 1)
-        try gpa.print("{s} requires approval. Run 'direnv allow' to approve.", .{missing.items[0]})
+        try arena.print(
+            "{s} requires approval. Run 'direnv allow' to approve.",
+            .{missing.items[0]},
+        )
     else
-        try gpa.print("{s} require approval. Run 'direnv allow' to approve.", .{joined.written()});
-    const escaped_message = try shell.escape(gpa, message);
+        try arena.print(
+            "{s} require approval. Run 'direnv allow' to approve.",
+            .{joined.written()},
+        );
+    const escaped_message = try shell.escape(arena, message);
     try out.print("log_error {s};", .{escaped_message});
     try out.writeAll("exit 0;");
 }
 
-fn rejectRequired(gpa: Allocator, out: *Writer, message: []const u8) !void {
-    const escaped = try shell.escape(gpa, message);
+fn rejectRequired(arena: Allocator, out: *Writer, message: []const u8) !void {
+    const escaped = try shell.escape(arena, message);
     try out.print("log_error {s};", .{escaped});
     try out.writeAll("exit 1;");
 }
 
 /// After `allow`, record every file the rc asked for in `DIRENV_REQUIRED` so
 /// the next `check-required` passes.
-fn allowRequired(gpa: Allocator, io: Io, config: *const Config, rc_path: []const u8) !void {
+fn allowRequired(arena: Allocator, io: Io, config: *const Config, rc_path: []const u8) !void {
     const required = config.env.get("DIRENV_REQUIRED") orelse return;
     if (required.len == 0) return;
 
     const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
-    const base = try Io.Dir.path.join(gpa, &.{
-        try config.allowedRequiredDir(gpa),
-        try Rc.pathHash(gpa, rc_path),
+    const base = try Io.Dir.path.join(arena, &.{
+        try config.allowedRequiredDir(arena),
+        try Rc.pathHash(arena, rc_path),
     });
     Io.Dir.cwd().createDirPath(io, base) catch |err| switch (err) {
         error.PathAlreadyExists => {},
@@ -1317,10 +1319,10 @@ fn allowRequired(gpa: Allocator, io: Io, config: *const Config, rc_path: []const
     var paths = mem.splitScalar(u8, required, ':');
     while (paths.next()) |relative| {
         if (relative.len == 0) continue;
-        const absolute_path = try Io.Dir.path.join(gpa, &.{ rc_dir, relative });
-        const hash = Rc.contentsHash(gpa, io, absolute_path) catch return error.AllowFailed;
-        const marker = try Io.Dir.path.join(gpa, &.{ base, hash });
-        const body = try gpa.print("{s}\n", .{relative});
+        const absolute_path = try Io.Dir.path.join(arena, &.{ rc_dir, relative });
+        const hash = Rc.contentsHash(arena, io, absolute_path) catch return error.AllowFailed;
+        const marker = try Io.Dir.path.join(arena, &.{ base, hash });
+        const body = try arena.print("{s}\n", .{relative});
         const file = try Io.Dir.cwd().createFile(io, marker, .{});
         defer file.close(io);
         try file.writeStreamingAll(io, body);
@@ -1328,8 +1330,8 @@ fn allowRequired(gpa: Allocator, io: Io, config: *const Config, rc_path: []const
     }
 }
 
-fn cmdReload(gpa: Allocator, io: Io, config: *const Config) !void {
-    const rc = (try Rc.find(gpa, io, config)) orelse return error.NoRcFound;
+fn cmdReload(arena: Allocator, io: Io, config: *const Config) !void {
+    const rc = (try Rc.find(arena, io, config)) orelse return error.NoRcFound;
     try rc.touch(io);
     print("direnv: reloading\n", .{});
 }
@@ -1361,15 +1363,9 @@ fn cmdLog(config: *const Config, cursor: *cli.Args) !void {
 /// have not entered for a month is still a directory you may enter tomorrow.
 const ValidRc = struct { hash: []const u8, path: []const u8 };
 
-fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
+fn cmdPrune(arena: Allocator, io: Io, config: *const Config, out: *Writer) !void {
     _ = out;
-    // A one-shot command over two small stores: every path and hash shares
-    // the command's lifetime, so one arena covers the walk.
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const allow = try config.allowDir(allocator);
+    const allow = try config.allowDir(arena);
     var valid: std.ArrayList(ValidRc) = .empty;
     var dir = Io.Dir.cwd().openDir(io, allow, .{ .iterate = true }) catch return;
     defer dir.close(io);
@@ -1377,11 +1373,11 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
     var iterator = dir.iterate();
     while (try iterator.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        const entry_path = try Io.Dir.path.join(allocator, &.{ allow, entry.name });
+        const entry_path = try Io.Dir.path.join(arena, &.{ allow, entry.name });
         const body = Io.Dir.cwd().readFileAlloc(
             io,
             entry_path,
-            allocator,
+            arena,
             .limited(1 << 20),
         ) catch continue;
         const rc_path = mem.trim(u8, body, " \t\r\n");
@@ -1393,17 +1389,17 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
             Io.Dir.cwd().deleteFile(io, entry_path) catch continue;
             continue;
         }
-        const current = Rc.contentsHash(allocator, io, rc_path) catch continue;
+        const current = Rc.contentsHash(arena, io, rc_path) catch continue;
         if (!mem.eql(u8, current, entry.name)) {
             Io.Dir.cwd().deleteFile(io, entry_path) catch continue;
             continue;
         }
-        try valid.append(allocator, .{
-            .hash = try Rc.pathHash(allocator, rc_path),
-            .path = try allocator.dupe(u8, rc_path),
+        try valid.append(arena, .{
+            .hash = try Rc.pathHash(arena, rc_path),
+            .path = try arena.dupe(u8, rc_path),
         });
     }
-    try pruneRequired(allocator, io, config, valid.items);
+    try pruneRequired(arena, io, config, valid.items);
 }
 
 /// `allowed-required` holds one directory per approved rc, named by the rc's
@@ -1412,19 +1408,19 @@ fn cmdPrune(gpa: Allocator, io: Io, config: *const Config, out: *Writer) !void {
 /// loses its directory; a file that changed loses its marker, the way direnv
 /// prunes the same store.
 fn pruneRequired(
-    allocator: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     valid: []const ValidRc,
 ) !void {
-    const base = try config.allowedRequiredDir(allocator);
+    const base = try config.allowedRequiredDir(arena);
     var dir = Io.Dir.cwd().openDir(io, base, .{ .iterate = true }) catch return;
     defer dir.close(io);
 
     var iterator = dir.iterate();
     while (try iterator.next(io)) |entry| {
         if (entry.kind != .directory) continue;
-        const subdir = try Io.Dir.path.join(allocator, &.{ base, entry.name });
+        const subdir = try Io.Dir.path.join(arena, &.{ base, entry.name });
         const rc_path = for (valid) |valid_rc| {
             if (mem.eql(u8, valid_rc.hash, entry.name)) break valid_rc.path;
         } else {
@@ -1433,12 +1429,12 @@ fn pruneRequired(
             continue;
         };
         const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
-        try pruneRequiredFiles(allocator, io, subdir, rc_dir);
+        try pruneRequiredFiles(arena, io, subdir, rc_dir);
     }
 }
 
 fn pruneRequiredFiles(
-    allocator: Allocator,
+    arena: Allocator,
     io: Io,
     dir_path: []const u8,
     rc_dir: []const u8,
@@ -1449,16 +1445,16 @@ fn pruneRequiredFiles(
     var iterator = dir.iterate();
     while (try iterator.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        const marker = try Io.Dir.path.join(allocator, &.{ dir_path, entry.name });
+        const marker = try Io.Dir.path.join(arena, &.{ dir_path, entry.name });
         const body = Io.Dir.cwd().readFileAlloc(
             io,
             marker,
-            allocator,
+            arena,
             .limited(1 << 20),
         ) catch continue;
         const relative = mem.trim(u8, body, " \t\r\n");
-        const target = try Io.Dir.path.join(allocator, &.{ rc_dir, relative });
-        const current = Rc.contentsHash(allocator, io, target) catch {
+        const target = try Io.Dir.path.join(arena, &.{ rc_dir, relative });
+        const current = Rc.contentsHash(arena, io, target) catch {
             Io.Dir.cwd().deleteFile(io, marker) catch |err|
                 std.log.debug("prune required file: {s}", .{@errorName(err)});
             continue;
@@ -1471,7 +1467,7 @@ fn pruneRequiredFiles(
 }
 
 fn cmdStatus(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     config: *const Config,
@@ -1479,7 +1475,7 @@ fn cmdStatus(
     out: *Writer,
 ) !void {
     if (try takeFlag(cursor, "json", null)) {
-        return statusJson(gpa, io, env, config, out);
+        return statusJson(arena, io, env, config, out);
     }
     try out.print("direnv exec path {s}\n", .{config.self_path});
     try out.print("DIRENV_CONFIG {s}\n", .{config.conf_dir});
@@ -1491,7 +1487,7 @@ fn cmdStatus(
     try out.print("warn_timeout {s}\n", .{duration_writer.buffered()});
     for (config.whitelist_prefix) |prefix| try out.print("whitelist.prefix {s}\n", .{prefix});
     try out.print("workdir {s}\n", .{config.work_dir});
-    if (try Rc.find(gpa, io, config)) |rc| {
+    if (try Rc.find(arena, io, config)) |rc| {
         try out.print("Found RC path {s}\n", .{rc.path});
         try out.print("Found RC allowed {}\n", .{rc.status(io) == .allowed});
     } else {
@@ -1502,7 +1498,7 @@ fn cmdStatus(
 /// The same object direnv prints: enough for an editor plugin to know whether
 /// the current directory has an rc and whether it is allowed.
 fn statusJson(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     config: *const Config,
@@ -1518,13 +1514,13 @@ fn statusJson(
     try out.writeAll("\"\n  },\n  \"state\": {\n");
 
     try out.writeAll("    \"foundRC\": ");
-    if (try Rc.find(gpa, io, config)) |rc| {
+    if (try Rc.find(arena, io, config)) |rc| {
         try writeRcJson(io, rc, out);
     } else {
         try out.writeAll("null");
     }
     try out.writeAll(",\n    \"loadedRC\": ");
-    if (loadedRc(gpa, io, config, env)) |rc| {
+    if (loadedRc(arena, io, config, env)) |rc| {
         try writeRcJson(io, rc, out);
     } else {
         try out.writeAll("null");
@@ -1551,21 +1547,21 @@ fn writeRcJson(io: Io, rc: Rc, out: *Writer) !void {
 /// an rc that still exists. A stale `DIRENV_FILE` after the rc is deleted is
 /// `null`, not an error, because an editor asks this question on every open.
 fn loadedRc(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     config: *const Config,
     env: *const process.Environ.Map,
 ) ?Rc {
     const path = env.get("DIRENV_FILE") orelse return null;
     const blob = env.get("DIRENV_WATCHES") orelse return null;
-    const entries = watch.decodeBlob(gpa, blob) catch return null;
-    gpa.free(entries);
+    const entries = watch.decodeBlob(arena, blob) catch return null;
+    arena.free(entries);
     if (!exists(io, path)) return null;
-    return Rc.fromPath(gpa, io, config, path) catch null;
+    return Rc.fromPath(arena, io, config, path) catch null;
 }
 
 fn cmdExec(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     config: *const Config,
@@ -1576,14 +1572,14 @@ fn cmdExec(
     const dir = try firstPositional(cursor) orelse return error.InvalidArguments;
     // Everything after the directory belongs to the command being run, not to
     // this one, so it is taken raw.
-    const command = try restRaw(gpa, cursor);
+    const command = try restRaw(arena, cursor);
     if (command.len == 0) return error.InvalidArguments;
 
     var scoped = config.*;
-    scoped.work_dir = try absolute(gpa, config.work_dir, dir);
-    const rc = (try Rc.find(gpa, io, &scoped)) orelse return error.NoRcFound;
-    const previous = try revert(gpa, env);
-    const outcome = try activate.run(gpa, io, &scoped, rc.path, rc.contents, &previous);
+    scoped.work_dir = try absolute(arena, config.work_dir, dir);
+    const rc = (try Rc.find(arena, io, &scoped)) orelse return error.NoRcFound;
+    const previous = try revert(arena, env);
+    const outcome = try activate.run(arena, io, &scoped, rc.path, rc.contents, &previous);
 
     var child = try process.spawn(io, .{
         .argv = command,
@@ -1600,9 +1596,9 @@ fn cmdExec(
     }
 }
 
-fn absolute(gpa: Allocator, base: []const u8, path: []const u8) ![]const u8 {
+fn absolute(arena: Allocator, base: []const u8, path: []const u8) ![]const u8 {
     if (Io.Dir.path.isAbsolute(path)) return path;
-    return Io.Dir.path.join(gpa, &.{ base, path });
+    return Io.Dir.path.join(arena, &.{ base, path });
 }
 
 fn getOr(env: *const process.Environ.Map, key: []const u8, fallback: []const u8) []const u8 {

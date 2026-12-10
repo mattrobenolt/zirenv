@@ -27,25 +27,25 @@ config: *const Config,
 
 /// Walks up from the working directory looking for `.envrc`, and `.env` when
 /// the config asks for dotenv loading.
-pub fn find(gpa: Allocator, io: Io, config: *const Config) !?Rc {
-    const found = try findPath(gpa, io, config) orelse return null;
-    const rc = try fromPath(gpa, io, config, found);
+pub fn find(arena: Allocator, io: Io, config: *const Config) !?Rc {
+    const found = try findPath(arena, io, config) orelse return null;
+    const rc = try fromPath(arena, io, config, found);
     return rc;
 }
 
 /// The path alone, without hashing the file. The export path asks this
 /// question before it knows whether it needs to read the rc at all.
-pub fn findPath(gpa: Allocator, io: Io, config: *const Config) !?[]const u8 {
+pub fn findPath(arena: Allocator, io: Io, config: *const Config) !?[]const u8 {
     const names: []const []const u8 = if (config.load_dotenv)
         &.{ ".envrc", ".env" }
     else
         &.{".envrc"};
-    return findUp(gpa, io, config.work_dir, names);
+    return findUp(arena, io, config.work_dir, names);
 }
 
-pub fn fromPath(gpa: Allocator, io: Io, config: *const Config, path: []const u8) !Rc {
-    const absolute = try absolutePath(gpa, path);
-    const contents = try Io.Dir.cwd().readFileAlloc(io, absolute, gpa, .limited(1 << 20));
+pub fn fromPath(arena: Allocator, io: Io, config: *const Config, path: []const u8) !Rc {
+    const absolute = try absolutePath(arena, path);
+    const contents = try Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(1 << 20));
 
     var hasher: Sha256 = .init(.{});
     hasher.update(absolute);
@@ -58,9 +58,9 @@ pub fn fromPath(gpa: Allocator, io: Io, config: *const Config, path: []const u8)
     return .{
         .path = absolute,
         .contents = contents,
-        .allow_path = try Io.Dir.path.join(gpa, &.{ try config.allowDir(gpa), &contents_hash }),
-        .deny_path = try Io.Dir.path.join(gpa, &.{
-            try config.denyDir(gpa),
+        .allow_path = try Io.Dir.path.join(arena, &.{ try config.allowDir(arena), &contents_hash }),
+        .deny_path = try Io.Dir.path.join(arena, &.{
+            try config.denyDir(arena),
             &pathDigest(absolute),
         }),
         .config = config,
@@ -69,23 +69,23 @@ pub fn fromPath(gpa: Allocator, io: Io, config: *const Config, path: []const u8)
 
 /// SHA-256 of a path and a newline, as a hex string. The allow and deny stores
 /// are named by this, and so is the `allowed-required` directory.
-pub fn pathHash(gpa: Allocator, path: []const u8) Allocator.Error![]const u8 {
+pub fn pathHash(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
     const digest = pathDigest(path);
-    return gpa.dupe(u8, &digest);
+    return arena.dupe(u8, &digest);
 }
 
 /// SHA-256 of the path, a newline, and the file contents. This is the name of
 /// an allow entry, so editing a file revokes its approval.
-pub fn contentsHash(gpa: Allocator, io: Io, path: []const u8) ![]const u8 {
-    const absolute = try absolutePath(gpa, path);
-    const contents = try Io.Dir.cwd().readFileAlloc(io, absolute, gpa, .limited(1 << 20));
+pub fn contentsHash(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
+    const absolute = try absolutePath(arena, path);
+    const contents = try Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(1 << 20));
     var hasher: Sha256 = .init(.{});
     hasher.update(absolute);
     hasher.update("\n");
     hasher.update(contents);
     var digest: [Sha256.digest_length]u8 = undefined;
     hasher.final(&digest);
-    return gpa.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
+    return arena.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
 }
 
 /// The allow file is named by path and contents, so an edited `.envrc` needs a
@@ -111,14 +111,14 @@ pub fn status(self: *const Rc, io: Io) AllowStatus {
     return .not_allowed;
 }
 
-pub fn allow(self: *const Rc, gpa: Allocator, io: Io) !void {
+pub fn allow(self: *const Rc, arena: Allocator, io: Io) !void {
     if (Io.Dir.path.dirname(self.allow_path)) |dir| {
         Io.Dir.cwd().createDirPath(io, dir) catch |err| switch (err) {
             error.PathAlreadyExists => {},
             else => return err,
         };
     }
-    const body = try gpa.print("{s}\n", .{self.path});
+    const body = try arena.print("{s}\n", .{self.path});
     try writeFile(io, self.allow_path, body);
     Io.Dir.cwd().deleteFile(io, self.deny_path) catch |err| switch (err) {
         error.FileNotFound => {},
@@ -126,14 +126,14 @@ pub fn allow(self: *const Rc, gpa: Allocator, io: Io) !void {
     };
 }
 
-pub fn deny(self: *const Rc, gpa: Allocator, io: Io) !void {
+pub fn deny(self: *const Rc, arena: Allocator, io: Io) !void {
     if (Io.Dir.path.dirname(self.deny_path)) |dir| {
         Io.Dir.cwd().createDirPath(io, dir) catch |err| switch (err) {
             error.PathAlreadyExists => {},
             else => return err,
         };
     }
-    const body = try gpa.print("{s}\n", .{self.path});
+    const body = try arena.print("{s}\n", .{self.path});
     try writeFile(io, self.deny_path, body);
     Io.Dir.cwd().deleteFile(io, self.allow_path) catch |err| switch (err) {
         error.FileNotFound => {},
@@ -147,7 +147,7 @@ pub fn touch(self: *const Rc, io: Io) !void {
 }
 
 fn findUp(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     start: []const u8,
     names: []const []const u8,
@@ -155,7 +155,7 @@ fn findUp(
     var dir = start;
     while (true) {
         for (names) |name| {
-            const candidate = try Io.Dir.path.join(gpa, &.{ dir, name });
+            const candidate = try Io.Dir.path.join(arena, &.{ dir, name });
             if (isFile(io, candidate)) return candidate;
         }
         const parent = Io.Dir.path.dirname(dir) orelse return null;
@@ -164,9 +164,9 @@ fn findUp(
     }
 }
 
-fn absolutePath(gpa: Allocator, path: []const u8) Allocator.Error![]const u8 {
-    if (Io.Dir.path.isAbsolute(path)) return gpa.dupe(u8, path);
-    return Io.Dir.path.join(gpa, &.{ Io.Dir.path.dirname(path) orelse ".", path });
+fn absolutePath(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    if (Io.Dir.path.isAbsolute(path)) return arena.dupe(u8, path);
+    return Io.Dir.path.join(arena, &.{ Io.Dir.path.dirname(path) orelse ".", path });
 }
 
 fn isFile(io: Io, path: []const u8) bool {

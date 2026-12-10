@@ -68,4 +68,5 @@ is `RELEASING.md`.
 House style is the baskingspot `zig-017` skill, plus Tiger Style where they
 disagree: functions under 70 lines, explicit widths over `usize`, an enum over
 a bool, no hand-rolled container that `std` already ships, and comments that
-say why.
+say why. Name an allocator parameter `arena` when every caller passes an arena
+(the command layer does), and `gpa` only when the function can take either.

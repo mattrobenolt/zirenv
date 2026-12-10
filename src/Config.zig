@@ -13,6 +13,7 @@ const Io = std.Io;
 const process = std.process;
 const testing = std.testing;
 const Duration = stdx.time.Duration;
+const ArenaAllocator = std.heap.ArenaAllocator;
 
 const Config = @This();
 
@@ -42,16 +43,16 @@ whitelist_exact: []const []const u8,
 const default_log_format = "direnv: %s";
 
 pub fn init(
-    gpa: Allocator,
+    arena: Allocator,
     io: Io,
     env: *const process.Environ.Map,
     self_path: []const u8,
 ) (Allocator.Error || process.CurrentPathAllocError || error{DuplicateWhitelistPrefix})!Config {
-    const work_dir = try process.currentPathAlloc(io, gpa);
+    const work_dir = try process.currentPathAlloc(io, arena);
     const home = env.get("HOME") orelse "";
-    const conf_dir = try configDir(gpa, env, home);
-    const data_dir = try dataDir(gpa, env, home);
-    const cache_dir = try cacheDir(gpa, env, home);
+    const conf_dir = try configDir(arena, env, home);
+    const data_dir = try dataDir(arena, env, home);
+    const cache_dir = try cacheDir(arena, env, home);
 
     var config: Config = .{
         .env = env,
@@ -70,30 +71,30 @@ pub fn init(
         .log_filter = null,
         .log_color = !mem.eql(u8, env.get("TERM") orelse "", "dumb"),
         .whitelist_prefix = &.{},
-        .whitelist_prefixes = emptyPrefixMap(gpa),
+        .whitelist_prefixes = emptyPrefixMap(arena),
         .whitelist_exact = &.{},
     };
     if (env.get("DIRENV_LOG_FORMAT")) |format| config.log_format = format;
-    try config.readToml(gpa, io, home);
+    try config.readToml(arena, io, home);
     // The environment wins over the file, as it does in direnv.
     if (env.get("DIRENV_WARN_TIMEOUT")) |value| {
         if (Duration.parse(value)) |parsed| config.warn_timeout = parsed else |_| {}
     }
-    config.whitelist_prefixes = try prefixMap(gpa, config.whitelist_prefix);
+    config.whitelist_prefixes = try prefixMap(arena, config.whitelist_prefix);
     return config;
 }
 
-pub fn allowDir(self: *const Config, gpa: Allocator) Allocator.Error![]const u8 {
-    return Io.Dir.path.join(gpa, &.{ self.data_dir, "allow" });
+pub fn allowDir(self: *const Config, arena: Allocator) Allocator.Error![]const u8 {
+    return Io.Dir.path.join(arena, &.{ self.data_dir, "allow" });
 }
 
-pub fn denyDir(self: *const Config, gpa: Allocator) Allocator.Error![]const u8 {
-    return Io.Dir.path.join(gpa, &.{ self.data_dir, "deny" });
+pub fn denyDir(self: *const Config, arena: Allocator) Allocator.Error![]const u8 {
+    return Io.Dir.path.join(arena, &.{ self.data_dir, "deny" });
 }
 
 /// Where `require_allowed` approvals live, one directory per rc path.
-pub fn allowedRequiredDir(self: *const Config, gpa: Allocator) Allocator.Error![]const u8 {
-    return Io.Dir.path.join(gpa, &.{ self.data_dir, "allowed-required" });
+pub fn allowedRequiredDir(self: *const Config, arena: Allocator) Allocator.Error![]const u8 {
+    return Io.Dir.path.join(arena, &.{ self.data_dir, "allowed-required" });
 }
 
 /// The value the rc context prints through `log_status`. An empty format means
@@ -110,15 +111,15 @@ pub fn effectiveLogFormat(self: *const Config) []const u8 {
     return self.log_format;
 }
 
-fn readToml(self: *Config, gpa: Allocator, io: Io, home: []const u8) !void {
-    const primary = try Io.Dir.path.join(gpa, &.{ self.conf_dir, "direnv.toml" });
+fn readToml(self: *Config, arena: Allocator, io: Io, home: []const u8) !void {
+    const primary = try Io.Dir.path.join(arena, &.{ self.conf_dir, "direnv.toml" });
     const source = blk: {
-        if (readFile(gpa, io, primary)) |text| break :blk text;
-        const fallback = try Io.Dir.path.join(gpa, &.{ self.conf_dir, "config.toml" });
-        break :blk readFile(gpa, io, fallback) orelse return;
+        if (readFile(arena, io, primary)) |text| break :blk text;
+        const fallback = try Io.Dir.path.join(arena, &.{ self.conf_dir, "config.toml" });
+        break :blk readFile(arena, io, fallback) orelse return;
     };
 
-    var document = toml.parseFromSlice(gpa, source, .{}) catch return;
+    var document = toml.parseFromSlice(arena, source, .{}) catch return;
     defer document.deinit();
     const root = switch (document.root) {
         .table => |table| table,
@@ -127,13 +128,13 @@ fn readToml(self: *Config, gpa: Allocator, io: Io, home: []const u8) !void {
 
     // `[global]` and the older top-level spelling both write the same fields.
     if (tableField(root.*, "global")) |global| {
-        if (global == .table) try self.applyGlobal(gpa, global.table.*, home);
+        if (global == .table) try self.applyGlobal(arena, global.table.*, home);
     }
-    try self.applyGlobal(gpa, root.*, home);
-    try self.applyWhitelist(gpa, root.*, home);
+    try self.applyGlobal(arena, root.*, home);
+    try self.applyWhitelist(arena, root.*, home);
 }
 
-fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u8) !void {
+fn applyGlobal(self: *Config, arena: Allocator, table: toml.Table, home: []const u8) !void {
     _ = home;
     if (stringField(table, "bash_path")) |value| self.bash_path = value;
     if (boolField(table, "disable_stdin")) |value| self.disable_stdin = value;
@@ -149,10 +150,10 @@ fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u
         }
     }
     if (stringField(table, "log_filter")) |value| self.log_filter = value;
-    _ = gpa;
+    _ = arena;
 }
 
-fn applyWhitelist(self: *Config, gpa: Allocator, root: toml.Table, home: []const u8) !void {
+fn applyWhitelist(self: *Config, arena: Allocator, root: toml.Table, home: []const u8) !void {
     const whitelist = tableField(root, "whitelist") orelse return;
     if (whitelist != .table) return;
 
@@ -163,9 +164,9 @@ fn applyWhitelist(self: *Config, gpa: Allocator, root: toml.Table, home: []const
                 .string => |text| text,
                 else => continue,
             };
-            try prefixes.append(gpa, try expandTilde(gpa, text, home));
+            try prefixes.append(arena, try expandTilde(arena, text, home));
         }
-        self.whitelist_prefix = try prefixes.toOwnedSlice(gpa);
+        self.whitelist_prefix = try prefixes.toOwnedSlice(arena);
     }
 
     if (arrayField(whitelist.table.*, "exact")) |items| {
@@ -175,41 +176,41 @@ fn applyWhitelist(self: *Config, gpa: Allocator, root: toml.Table, home: []const
                 .string => |text| text,
                 else => continue,
             };
-            const expanded = try expandTilde(gpa, text, home);
+            const expanded = try expandTilde(arena, text, home);
             const with_rc = if (mem.endsWith(u8, expanded, "/.envrc") or
                 mem.endsWith(u8, expanded, "/.env"))
                 expanded
             else
-                try Io.Dir.path.join(gpa, &.{ expanded, ".envrc" });
-            try paths.append(gpa, with_rc);
+                try Io.Dir.path.join(arena, &.{ expanded, ".envrc" });
+            try paths.append(arena, with_rc);
         }
-        self.whitelist_exact = try paths.toOwnedSlice(gpa);
+        self.whitelist_exact = try paths.toOwnedSlice(arena);
     }
 }
 
 /// The whitelist as a radix tree: `getLongestPrefix` answers the check.
-fn prefixMap(gpa: Allocator, prefixes: []const []const u8) !PrefixMap {
+fn prefixMap(arena: Allocator, prefixes: []const []const u8) !PrefixMap {
     const Entry = struct { []const u8, void };
-    const entries = try gpa.alloc(Entry, prefixes.len);
+    const entries = try arena.alloc(Entry, prefixes.len);
     for (prefixes, 0..) |prefix, index| entries[index] = .{ prefix, {} };
-    return PrefixMap.init(entries, gpa) catch |err| switch (err) {
+    return PrefixMap.init(entries, arena) catch |err| switch (err) {
         error.DuplicateKey => error.DuplicateWhitelistPrefix,
         else => error.OutOfMemory,
     };
 }
 
 /// A map with nothing in it, for a config that never sets a prefix.
-fn emptyPrefixMap(gpa: Allocator) PrefixMap {
-    return PrefixMap.init(&.{}, gpa) catch unreachable;
+fn emptyPrefixMap(arena: Allocator) PrefixMap {
+    return PrefixMap.init(&.{}, arena) catch unreachable;
 }
 
-fn expandTilde(gpa: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
+fn expandTilde(arena: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
     if (!mem.startsWith(u8, path, "~/")) return path;
-    return Io.Dir.path.join(gpa, &.{ home, path[2..] });
+    return Io.Dir.path.join(arena, &.{ home, path[2..] });
 }
 
-fn readFile(gpa: Allocator, io: Io, path: []const u8) ?[]u8 {
-    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch null;
+fn readFile(arena: Allocator, io: Io, path: []const u8) ?[]u8 {
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch null;
 }
 
 fn tableField(table: toml.Table, key: []const u8) ?toml.Value {
@@ -241,56 +242,56 @@ fn arrayField(table: toml.Table, key: []const u8) ?[]toml.Value {
 }
 
 fn configDir(
-    gpa: Allocator,
+    arena: Allocator,
     env: *const process.Environ.Map,
     home: []const u8,
 ) Allocator.Error![]const u8 {
     if (env.get("DIRENV_CONFIG")) |dir| return dir;
-    if (env.get("XDG_CONFIG_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
-    return Io.Dir.path.join(gpa, &.{ home, ".config", "direnv" });
+    if (env.get("XDG_CONFIG_HOME")) |base| return Io.Dir.path.join(arena, &.{ base, "direnv" });
+    return Io.Dir.path.join(arena, &.{ home, ".config", "direnv" });
 }
 
 fn dataDir(
-    gpa: Allocator,
+    arena: Allocator,
     env: *const process.Environ.Map,
     home: []const u8,
 ) Allocator.Error![]const u8 {
-    if (env.get("XDG_DATA_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
-    return Io.Dir.path.join(gpa, &.{ home, ".local", "share", "direnv" });
+    if (env.get("XDG_DATA_HOME")) |base| return Io.Dir.path.join(arena, &.{ base, "direnv" });
+    return Io.Dir.path.join(arena, &.{ home, ".local", "share", "direnv" });
 }
 
 fn cacheDir(
-    gpa: Allocator,
+    arena: Allocator,
     env: *const process.Environ.Map,
     home: []const u8,
 ) Allocator.Error![]const u8 {
-    if (env.get("XDG_CACHE_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
-    return Io.Dir.path.join(gpa, &.{ home, ".cache", "direnv" });
+    if (env.get("XDG_CACHE_HOME")) |base| return Io.Dir.path.join(arena, &.{ base, "direnv" });
+    return Io.Dir.path.join(arena, &.{ home, ".cache", "direnv" });
 }
 
 test "xdg directories follow the environment" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const gpa = arena.allocator();
-    var env: process.Environ.Map = .init(gpa);
+    var arena_allocator: ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var env: process.Environ.Map = .init(arena);
     defer env.deinit();
     try env.put("HOME", "/home/tester");
     try env.put("XDG_CONFIG_HOME", "/home/tester/.cfg");
-    const conf = try configDir(gpa, &env, "/home/tester");
-    const data = try dataDir(gpa, &env, "/home/tester");
-    const cache = try cacheDir(gpa, &env, "/home/tester");
+    const conf = try configDir(arena, &env, "/home/tester");
+    const data = try dataDir(arena, &env, "/home/tester");
+    const cache = try cacheDir(arena, &env, "/home/tester");
     try testing.expectEqualStrings("/home/tester/.cfg/direnv", conf);
     try testing.expectEqualStrings("/home/tester/.local/share/direnv", data);
     try testing.expectEqualStrings("/home/tester/.cache/direnv", cache);
 }
 
 test "DIRENV_CONFIG wins over xdg" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const gpa = arena.allocator();
-    var env: process.Environ.Map = .init(gpa);
+    var arena_allocator: ArenaAllocator = .init(testing.allocator);
+    defer arena_allocator.deinit();
+    const arena = arena_allocator.allocator();
+    var env: process.Environ.Map = .init(arena);
     defer env.deinit();
     try env.put("HOME", "/home/tester");
     try env.put("DIRENV_CONFIG", "/elsewhere");
-    try testing.expectEqualStrings("/elsewhere", try configDir(gpa, &env, "/home/tester"));
+    try testing.expectEqualStrings("/elsewhere", try configDir(arena, &env, "/home/tester"));
 }
