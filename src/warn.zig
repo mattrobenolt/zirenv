@@ -8,24 +8,24 @@
 //! setup), the plain wait still happens and only the warning is lost.
 
 const std = @import("std");
-const stdx = @import("stdx");
-const builtin = @import("builtin");
 const process = std.process;
 const time = std.time;
 const posix = std.posix;
 const linux = std.os.linux;
 const c = std.c;
-const child_mod = process.Child;
-const Duration = stdx.time.Duration;
 const Io = std.Io;
 const print = std.debug.print;
+const builtin = @import("builtin");
+
+const stdx = @import("stdx");
+const Duration = stdx.time.Duration;
 
 pub fn wait(
     io: Io,
-    child: *child_mod,
+    child: *process.Child,
     timeout: Duration,
     message: []const u8,
-) child_mod.WaitError!child_mod.Term {
+) process.Child.WaitError!process.Child.Term {
     if (timeout.nanoseconds == 0) return child.wait(io);
     if (builtin.os.tag == .linux) return waitLinux(io, child, timeout, message);
     if (builtin.os.tag == .macos) return waitDarwin(io, child, timeout, message);
@@ -34,10 +34,10 @@ pub fn wait(
 
 fn waitLinux(
     io: Io,
-    child: *child_mod,
+    child: *process.Child,
     timeout: Duration,
     message: []const u8,
-) child_mod.WaitError!child_mod.Term {
+) process.Child.WaitError!process.Child.Term {
     const pid = child.id orelse return child.wait(io);
     const opened = linux.pidfd_open(pid, 0);
     if (linux.errno(opened) != .SUCCESS) return child.wait(io);
@@ -58,10 +58,10 @@ fn waitLinux(
 
 fn waitDarwin(
     io: Io,
-    child: *child_mod,
+    child: *process.Child,
     timeout: Duration,
     message: []const u8,
-) child_mod.WaitError!child_mod.Term {
+) process.Child.WaitError!process.Child.Term {
     const pid = child.id orelse return child.wait(io);
     const kq = c.kqueue();
     if (kq < 0) return child.wait(io);

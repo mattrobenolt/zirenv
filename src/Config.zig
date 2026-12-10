@@ -11,8 +11,11 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
 const process = std.process;
+const Duration = stdx.time.Duration;
 
 const Config = @This();
+
+const PrefixMap = stdx.prefix_map.Map(void);
 
 env: *const process.Environ.Map,
 work_dir: []const u8,
@@ -23,7 +26,7 @@ self_path: []const u8,
 bash_path: []const u8,
 hide_env_diff: bool,
 /// Zero disables the warning.
-warn_timeout: stdx.time.Duration,
+warn_timeout: Duration,
 disable_stdin: bool,
 strict_env: bool,
 load_dotenv: bool,
@@ -32,7 +35,7 @@ log_filter: ?[]const u8,
 log_color: bool,
 whitelist_prefix: []const []const u8,
 /// The same prefixes as a radix tree, for the one question the rc asks.
-whitelist_prefixes: stdx.prefix_map.Map(void),
+whitelist_prefixes: PrefixMap,
 whitelist_exact: []const []const u8,
 
 const default_log_format = "direnv: %s";
@@ -73,7 +76,7 @@ pub fn init(
     try config.readToml(gpa, io, home);
     // The environment wins over the file, as it does in direnv.
     if (env.get("DIRENV_WARN_TIMEOUT")) |value| {
-        if (stdx.time.Duration.parse(value)) |parsed| config.warn_timeout = parsed else |_| {}
+        if (Duration.parse(value)) |parsed| config.warn_timeout = parsed else |_| {}
     }
     config.whitelist_prefixes = try prefixMap(gpa, config.whitelist_prefix);
     return config;
@@ -137,7 +140,7 @@ fn applyGlobal(self: *Config, gpa: Allocator, table: toml.Table, home: []const u
     if (boolField(table, "load_dotenv")) |value| self.load_dotenv = value;
     if (boolField(table, "hide_env_diff")) |value| self.hide_env_diff = value;
     if (stringField(table, "warn_timeout")) |value| {
-        if (stdx.time.Duration.parse(value)) |parsed| self.warn_timeout = parsed else |_| {}
+        if (Duration.parse(value)) |parsed| self.warn_timeout = parsed else |_| {}
     }
     if (self.env.get("DIRENV_LOG_FORMAT") == null) {
         if (stringField(table, "log_format")) |value| {
@@ -184,20 +187,20 @@ fn applyWhitelist(self: *Config, gpa: Allocator, root: toml.Table, home: []const
 }
 
 /// The whitelist as a radix tree: `getLongestPrefix` answers the check.
-fn prefixMap(gpa: Allocator, prefixes: []const []const u8) !stdx.prefix_map.Map(void) {
+fn prefixMap(gpa: Allocator, prefixes: []const []const u8) !PrefixMap {
     const Entry = struct { []const u8, void };
     const entries = try gpa.alloc(Entry, prefixes.len);
     for (prefixes, 0..) |prefix, index| entries[index] = .{ prefix, {} };
-    return stdx.prefix_map.Map(void).init(entries, gpa) catch |err| switch (err) {
+    return PrefixMap.init(entries, gpa) catch |err| switch (err) {
         error.DuplicateKey => error.DuplicateWhitelistPrefix,
         else => error.OutOfMemory,
     };
 }
 
 /// A map with nothing in it, for a config that never sets a prefix.
-fn emptyPrefixMap() stdx.prefix_map.Map(void) {
+fn emptyPrefixMap() PrefixMap {
     const entries: []const struct { []const u8, void } = &.{};
-    return stdx.prefix_map.Map(void).init(entries, std.heap.page_allocator) catch unreachable;
+    return PrefixMap.init(entries, std.heap.page_allocator) catch unreachable;
 }
 
 fn expandTilde(gpa: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
