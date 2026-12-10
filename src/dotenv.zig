@@ -183,7 +183,7 @@ fn unescape(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
 fn expand(
     gpa: Allocator,
     text: []const u8,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
 ) Allocator.Error![]u8 {
     var out: Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
@@ -224,7 +224,7 @@ fn nameEnd(text: []const u8, start: usize) usize {
     return index;
 }
 
-fn resolve(token: []const u8, env: *process.Environ.Map) []const u8 {
+fn resolve(token: []const u8, env: *const process.Environ.Map) []const u8 {
     const braced = token.len > 0 and token[0] == '{';
     const body = if (braced and token.len >= 2) token[1 .. token.len - 1] else token;
     if (mem.find(u8, body, ":-")) |sep| {

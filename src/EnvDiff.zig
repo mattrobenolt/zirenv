@@ -40,8 +40,8 @@ pub fn deinit(self: *EnvDiff) void {
 /// result owns its copies of the names and values.
 pub fn build(
     gpa: Allocator,
-    before: process.Environ.Map,
-    after: process.Environ.Map,
+    before: *const process.Environ.Map,
+    after: *const process.Environ.Map,
 ) Allocator.Error!EnvDiff {
     var diff: EnvDiff = .init(gpa);
     for (before.keys(), before.values()) |key, value| {
@@ -70,7 +70,7 @@ pub fn any(self: *const EnvDiff) bool {
 pub fn revert(
     self: *const EnvDiff,
     gpa: Allocator,
-    live: process.Environ.Map,
+    live: *const process.Environ.Map,
 ) Allocator.Error!process.Environ.Map {
     var out = try live.clone(gpa);
     for (self.next.keys()) |key| _ = out.swapRemove(key);
@@ -83,7 +83,7 @@ pub fn revert(
 pub fn apply(
     self: *const EnvDiff,
     gpa: Allocator,
-    live: process.Environ.Map,
+    live: *const process.Environ.Map,
 ) Allocator.Error!process.Environ.Map {
     var out = try live.clone(gpa);
     for (self.prev.keys()) |key| _ = out.swapRemove(key);
@@ -211,7 +211,7 @@ test "an unchanged environment produces no diff" {
     var after = try before.clone(gpa);
     defer after.deinit();
 
-    var diff: EnvDiff = try build(gpa, before, after);
+    var diff: EnvDiff = try build(gpa, &before, &after);
     defer diff.deinit();
     try testing.expect(!diff.any());
 }
@@ -223,12 +223,12 @@ test "an added variable reverts to absent" {
     var after = try testEnv(gpa, &.{ .{ "A", "1" }, .{ "B", "2" } });
     defer after.deinit();
 
-    var diff: EnvDiff = try build(gpa, before, after);
+    var diff: EnvDiff = try build(gpa, &before, &after);
     defer diff.deinit();
     try testing.expectEqualStrings("2", diff.next.get("B").?);
     try testing.expect(diff.prev.get("B") == null);
 
-    var reverted = try diff.revert(gpa, after);
+    var reverted = try diff.revert(gpa, &after);
     defer reverted.deinit();
     try testing.expect(reverted.get("B") == null);
     try testing.expectEqualStrings("1", reverted.get("A").?);
@@ -241,12 +241,12 @@ test "an overwritten variable reverts to its old value" {
     var after = try testEnv(gpa, &.{.{ "PATH", "/nix/bin:/usr/bin" }});
     defer after.deinit();
 
-    var diff: EnvDiff = try build(gpa, before, after);
+    var diff: EnvDiff = try build(gpa, &before, &after);
     defer diff.deinit();
     try testing.expectEqualStrings("/usr/bin", diff.prev.get("PATH").?);
     try testing.expectEqualStrings("/nix/bin:/usr/bin", diff.next.get("PATH").?);
 
-    var reverted = try diff.revert(gpa, after);
+    var reverted = try diff.revert(gpa, &after);
     defer reverted.deinit();
     try testing.expectEqualStrings("/usr/bin", reverted.get("PATH").?);
 }
@@ -258,9 +258,9 @@ test "a removed variable comes back on revert" {
     var after = try testEnv(gpa, &.{.{ "A", "1" }});
     defer after.deinit();
 
-    var diff: EnvDiff = try build(gpa, before, after);
+    var diff: EnvDiff = try build(gpa, &before, &after);
     defer diff.deinit();
-    var reverted = try diff.revert(gpa, after);
+    var reverted = try diff.revert(gpa, &after);
     defer reverted.deinit();
     try testing.expectEqualStrings("2", reverted.get("B").?);
 }
@@ -272,7 +272,7 @@ test "ignored names never enter a diff" {
     var after = try testEnv(gpa, &.{ .{ "PWD", "/b" }, .{ "SHLVL", "3" } });
     defer after.deinit();
 
-    var diff: EnvDiff = try build(gpa, before, after);
+    var diff: EnvDiff = try build(gpa, &before, &after);
     defer diff.deinit();
     try testing.expect(!diff.any());
 }
@@ -284,7 +284,7 @@ test "serialize round trips" {
     var after = try testEnv(gpa, &.{ .{ "A", "2" }, .{ "ADDED", "y y" } });
     defer after.deinit();
 
-    const source: EnvDiff = try build(gpa, before, after);
+    const source: EnvDiff = try build(gpa, &before, &after);
     defer {
         var owned = source;
         owned.deinit();

@@ -40,7 +40,7 @@ pub fn run(
     config: *const Config,
     rc_path: []const u8,
     rc_contents: []const u8,
-    previous: process.Environ.Map,
+    previous: *const process.Environ.Map,
 ) Error!Outcome {
     const dump_path = try tempPath(gpa, io);
     defer Io.Dir.cwd().deleteFile(io, dump_path) catch |err| switch (err) {

@@ -139,7 +139,7 @@ fn parseCommand(name: []const u8) !Command {
 fn run(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     tokens: []const []const u8,
     self_path: []const u8,
     out: *Writer,
@@ -240,7 +240,7 @@ fn takeFlag(cursor: *cli.Args, long: []const u8, short: ?u8) !bool {
 fn cmdExport(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     config: *const Config,
     cursor: *cli.Args,
     out: *Writer,
@@ -269,12 +269,12 @@ fn cmdExport(
 
     const previous = try revert(gpa, env);
     const new_env = if (to_load) |path|
-        try loadRc(gpa, io, config, path, previous)
+        try loadRc(gpa, io, config, path, &previous)
     else
-        try unload(gpa, io, config, previous);
+        try unload(gpa, io, config, &previous);
 
     lap("load");
-    const diff: EnvDiff = try .build(gpa, env.*, new_env);
+    const diff: EnvDiff = try .build(gpa, env, &new_env);
     if (as_json) return writeJsonExport(gpa, out, &diff);
     try shell.writeExport(out, gpa, kind, &diff);
     lap("emit");
@@ -283,7 +283,7 @@ fn cmdExport(
 /// A directory change inside the same project invokes the binary with nothing
 /// actually changed. The watch list is the same question the hook asks, with
 /// real `stat` calls instead of `[[ -nt ]]`.
-fn reloadNeeded(gpa: Allocator, io: Io, env: *process.Environ.Map) !bool {
+fn reloadNeeded(gpa: Allocator, io: Io, env: *const process.Environ.Map) !bool {
     const stamp_path = env.get("DIRENV_STAMP") orelse return true;
     const stamp_mtime = watch.stampTime(io, stamp_path) orelse return true;
     var entries: std.ArrayList(watch.Entry) = .empty;
@@ -316,10 +316,10 @@ fn appendEntries(
     }
 }
 
-fn revert(gpa: Allocator, env: *process.Environ.Map) !process.Environ.Map {
+fn revert(gpa: Allocator, env: *const process.Environ.Map) !process.Environ.Map {
     const stored = env.get("DIRENV_DIFF") orelse return env.clone(gpa);
     const diff = EnvDiff.deserialize(gpa, stored) catch return env.clone(gpa);
-    return diff.revert(gpa, env.*);
+    return diff.revert(gpa, env);
 }
 
 fn loadRc(
@@ -327,7 +327,7 @@ fn loadRc(
     io: Io,
     config: *const Config,
     path: []const u8,
-    previous: process.Environ.Map,
+    previous: *const process.Environ.Map,
 ) !process.Environ.Map {
     const rc: Rc = try .fromPath(gpa, io, config, path);
 
@@ -347,7 +347,7 @@ fn loadRc(
     var new_env = outcome.env;
 
     if (!config.hide_env_diff) {
-        const shown: EnvDiff = try .build(gpa, previous, new_env);
+        const shown: EnvDiff = try .build(gpa, previous, &new_env);
         try logDiff(gpa, config, &shown);
     }
     if (outcome.failed) print("direnv: error loading {s}\n", .{rc.path});
@@ -399,7 +399,7 @@ fn blockedContext(
     io: Io,
     config: *const Config,
     path: []const u8,
-    previous: process.Environ.Map,
+    previous: *const process.Environ.Map,
 ) !process.Environ.Map {
     var new_env = try previous.clone(gpa);
     try recordContext(gpa, io, config, &new_env, path, previous);
@@ -412,7 +412,7 @@ fn unload(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    previous: process.Environ.Map,
+    previous: *const process.Environ.Map,
 ) !process.Environ.Map {
     var new_env = try previous.clone(gpa);
     var index: usize = 0;
@@ -466,7 +466,7 @@ fn recordContext(
     config: *const Config,
     new_env: *process.Environ.Map,
     path: []const u8,
-    previous: process.Environ.Map,
+    previous: *const process.Environ.Map,
 ) !void {
     const dir = Io.Dir.path.dirname(path) orelse "/";
     try new_env.put("DIRENV_DIR", try gpa.print("-{s}", .{dir}));
@@ -478,7 +478,7 @@ fn recordContext(
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(gpa, watched));
     try new_env.put("DIRENV_STAMP", try watch.writeStamp(gpa, io, config.cache_dir, path));
 
-    var stored: EnvDiff = try .build(gpa, previous, new_env.*);
+    var stored: EnvDiff = try .build(gpa, previous, new_env);
     try new_env.put("DIRENV_DIFF", try stored.serialize(gpa));
 }
 
@@ -572,7 +572,7 @@ fn writePwd(
     io: Io,
     out: *Writer,
     config: *const Config,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     kind: shell.Kind,
 ) !void {
     const pwd = shellPwd(io, config);
@@ -686,7 +686,7 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 fn cmdDump(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -707,7 +707,7 @@ fn cmdDump(
     try writeDump(gpa, env, json, out);
 }
 
-fn writeDump(gpa: Allocator, env: *process.Environ.Map, json: bool, out: *Writer) !void {
+fn writeDump(gpa: Allocator, env: *const process.Environ.Map, json: bool, out: *Writer) !void {
     const names = try gpa.alloc([]const u8, env.count());
     defer gpa.free(names);
     for (env.keys(), 0..) |key, index| names[index] = key;
@@ -777,7 +777,7 @@ fn writeDeclareValue(gpa: Allocator, out: *Writer, value: []const u8) !void {
 fn cmdApplyDump(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -785,14 +785,14 @@ fn cmdApplyDump(
     const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(8 << 20)) catch
         return error.DumpFailed;
     const dumped = try declare.parse(gpa, text);
-    const diff: EnvDiff = try .build(gpa, env.*, dumped);
+    const diff: EnvDiff = try .build(gpa, env, &dumped);
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
 fn cmdShowDump(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -851,7 +851,7 @@ fn cmdShowDump(
 fn cmdWatchPrint(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -881,7 +881,7 @@ fn cmdWatchPrint(
 fn cmdWatchList(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -923,7 +923,7 @@ fn cmdWatchList(
 
 /// `current <path>` exits 0 when the file has not changed since the last
 /// activation, and 1 when it has. It is what `show_dump` is to the debugger.
-fn cmdCurrent(gpa: Allocator, io: Io, env: *process.Environ.Map, cursor: *cli.Args) !void {
+fn cmdCurrent(gpa: Allocator, io: Io, env: *const process.Environ.Map, cursor: *cli.Args) !void {
     const path = try firstPositional(cursor) orelse return error.InvalidArguments;
     const stamp_path = env.get("DIRENV_STAMP") orelse process.exit(1);
     const stamp = watch.stampTime(io, stamp_path) orelse process.exit(1);
@@ -957,7 +957,7 @@ fn cmdCurrent(gpa: Allocator, io: Io, env: *process.Environ.Map, cursor: *cli.Ar
 fn cmdWatch(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -990,7 +990,7 @@ fn cmdWatch(
 fn cmdDotenv(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
@@ -999,8 +999,12 @@ fn cmdDotenv(
     const target = try firstPositional(cursor) orelse ".env";
     const text = Io.Dir.cwd().readFileAlloc(io, target, gpa, .limited(1 << 20)) catch
         return error.FileNotFound;
-    const parsed = try dotenv.parse(gpa, text);
-    const diff: EnvDiff = try .build(gpa, .init(gpa), parsed);
+    var parsed = try dotenv.parse(gpa, text);
+    defer parsed.deinit();
+    var empty: process.Environ.Map = .init(gpa);
+    defer empty.deinit();
+    var diff: EnvDiff = try .build(gpa, &empty, &parsed);
+    defer diff.deinit();
     try shell.writeExport(out, gpa, .bash, &diff);
 }
 
@@ -1100,7 +1104,7 @@ fn sriEqual(left: []const u8, right: []const u8) bool {
 fn cmdEdit(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     config: *const Config,
     cursor: *cli.Args,
 ) !void {
@@ -1466,7 +1470,7 @@ fn pruneRequiredFiles(
 fn cmdStatus(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     config: *const Config,
     cursor: *cli.Args,
     out: *Writer,
@@ -1497,7 +1501,7 @@ fn cmdStatus(
 fn statusJson(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     config: *const Config,
     out: *Writer,
 ) !void {
@@ -1547,7 +1551,7 @@ fn loadedRc(
     gpa: Allocator,
     io: Io,
     config: *const Config,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
 ) ?Rc {
     const path = env.get("DIRENV_FILE") orelse return null;
     const blob = env.get("DIRENV_WATCHES") orelse return null;
@@ -1560,7 +1564,7 @@ fn loadedRc(
 fn cmdExec(
     gpa: Allocator,
     io: Io,
-    env: *process.Environ.Map,
+    env: *const process.Environ.Map,
     config: *const Config,
     cursor: *cli.Args,
     out: *Writer,
@@ -1576,7 +1580,7 @@ fn cmdExec(
     scoped.work_dir = try absolute(gpa, config.work_dir, dir);
     const rc = (try Rc.find(gpa, io, &scoped)) orelse return error.NoRcFound;
     const previous = try revert(gpa, env);
-    const outcome = try activate.run(gpa, io, &scoped, rc.path, rc.contents, previous);
+    const outcome = try activate.run(gpa, io, &scoped, rc.path, rc.contents, &previous);
 
     var child = try process.spawn(io, .{
         .argv = command,
@@ -1598,7 +1602,7 @@ fn absolute(gpa: Allocator, base: []const u8, path: []const u8) ![]const u8 {
     return Io.Dir.path.join(gpa, &.{ base, path });
 }
 
-fn getOr(env: *process.Environ.Map, key: []const u8, fallback: []const u8) []const u8 {
+fn getOr(env: *const process.Environ.Map, key: []const u8, fallback: []const u8) []const u8 {
     return env.get(key) orelse fallback;
 }
 
