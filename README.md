@@ -156,14 +156,19 @@ Add zirenv as an input and import the module:
 }
 ```
 
-`programs.zirenv.enable` turns on home-manager's `programs.direnv` with a
-package that provides both `bin/zirenv` and `bin/direnv`. The hooks therefore
-call `direnv`, and anything that shells out to `direnv` (`direnv exec`,
-editor plugins) keeps working. Everything under `programs.direnv` is still
-home-manager's: `config` writes `direnv.toml`, the shell integration flags
-add the hooks, and `nix-direnv.enable` behaves as it does for direnv.
-`programs.zirenv.package` overrides the package when you build zirenv
-yourself.
+`programs.zirenv.enable` turns on home-manager's `programs.direnv` with
+zirenv installed as `direnv`, so the generated hooks call `direnv` and
+anything that shells out to it (`direnv exec`, editor plugins) keeps working.
+If you also want the project's own name on `PATH`:
+
+```nix
+programs.zirenv.binaries = [ "direnv" "zirenv" ];
+```
+
+Everything under `programs.direnv` is still home-manager's: `config` writes
+`direnv.toml`, the shell integration flags add the hooks, and
+`nix-direnv.enable` behaves as it does for direnv. `programs.zirenv.package`
+replaces the zirenv build that gets wrapped.
 
 ## Replacing direnv
 
