@@ -12,9 +12,10 @@ const stdx = @import("stdx");
 const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Env = std.process.Environ.Map;
-const Writer = std.Io.Writer;
-const Reader = std.Io.Reader;
+const Io = std.Io;
+const process = std.process;
+const Writer = Io.Writer;
+const Reader = Io.Reader;
 
 const EnvDiff = @This();
 
@@ -22,8 +23,8 @@ const EnvDiff = @This();
 /// stale `DIRENV_DIFF` from parsing as a newer layout.
 const wire_version: u8 = 2;
 
-prev: Env,
-next: Env,
+prev: process.Environ.Map,
+next: process.Environ.Map,
 
 pub fn init(gpa: Allocator) EnvDiff {
     return .{ .prev = .init(gpa), .next = .init(gpa) };
@@ -37,7 +38,11 @@ pub fn deinit(self: *EnvDiff) void {
 
 /// Builds the diff between two environments. Both are read-only here, and the
 /// result owns its copies of the names and values.
-pub fn build(gpa: Allocator, before: Env, after: Env) Allocator.Error!EnvDiff {
+pub fn build(
+    gpa: Allocator,
+    before: process.Environ.Map,
+    after: process.Environ.Map,
+) Allocator.Error!EnvDiff {
     var diff: EnvDiff = .init(gpa);
     for (before.keys(), before.values()) |key, value| {
         if (ignored(key)) continue;
@@ -62,7 +67,11 @@ pub fn any(self: *const EnvDiff) bool {
 
 /// The environment this diff started from. Deletes what the rc added and puts
 /// back what it overwrote, which is what `cd` out of a directory needs.
-pub fn revert(self: *const EnvDiff, gpa: Allocator, live: Env) Allocator.Error!Env {
+pub fn revert(
+    self: *const EnvDiff,
+    gpa: Allocator,
+    live: process.Environ.Map,
+) Allocator.Error!process.Environ.Map {
     var out = try live.clone(gpa);
     for (self.next.keys()) |key| _ = out.swapRemove(key);
     for (self.prev.keys(), self.prev.values()) |key, value| try out.put(key, value);
@@ -71,7 +80,11 @@ pub fn revert(self: *const EnvDiff, gpa: Allocator, live: Env) Allocator.Error!E
 
 /// The environment this diff ends at, used when a cached activation is
 /// replayed without running the rc again.
-pub fn apply(self: *const EnvDiff, gpa: Allocator, live: Env) Allocator.Error!Env {
+pub fn apply(
+    self: *const EnvDiff,
+    gpa: Allocator,
+    live: process.Environ.Map,
+) Allocator.Error!process.Environ.Map {
     var out = try live.clone(gpa);
     for (self.prev.keys()) |key| _ = out.swapRemove(key);
     for (self.next.keys(), self.next.values()) |key, value| try out.put(key, value);
@@ -119,7 +132,7 @@ pub fn deserialize(gpa: Allocator, text: []const u8) DecodeError!EnvDiff {
 
 const Values = enum { with_values, names_only };
 
-fn writeEnv(writer: *Writer, env: *const Env, values: Values) Writer.Error!void {
+fn writeEnv(writer: *Writer, env: *const process.Environ.Map, values: Values) Writer.Error!void {
     try writer.writeLeb128(env.count());
     for (env.keys(), env.values()) |key, value| {
         try writer.writeLeb128(key.len);
@@ -134,8 +147,8 @@ fn writeEnv(writer: *Writer, env: *const Env, values: Values) Writer.Error!void 
     }
 }
 
-fn readEnv(gpa: Allocator, reader: *Reader, values: Values) ReadError!Env {
-    var env: Env = .init(gpa);
+fn readEnv(gpa: Allocator, reader: *Reader, values: Values) ReadError!process.Environ.Map {
+    var env: process.Environ.Map = .init(gpa);
     const count = try reader.takeLeb128(u32);
     var index: u32 = 0;
     while (index < count) : (index += 1) {
@@ -144,7 +157,7 @@ fn readEnv(gpa: Allocator, reader: *Reader, values: Values) ReadError!Env {
     return env;
 }
 
-fn readPair(reader: *Reader, env: *Env, values: Values) ReadError!void {
+fn readPair(reader: *Reader, env: *process.Environ.Map, values: Values) ReadError!void {
     const key_len: usize = @intCast(try reader.takeLeb128(u32));
     const key = try reader.take(key_len);
     const value_len: usize = @intCast(try reader.takeLeb128(u32));
@@ -185,8 +198,8 @@ pub fn ignored(key: []const u8) bool {
 
 const testing = std.testing;
 
-fn testEnv(gpa: Allocator, pairs: []const [2][]const u8) !Env {
-    var env: Env = .init(gpa);
+fn testEnv(gpa: Allocator, pairs: []const [2][]const u8) !process.Environ.Map {
+    var env: process.Environ.Map = .init(gpa);
     for (pairs) |pair| try env.put(pair[0], pair[1]);
     return env;
 }
