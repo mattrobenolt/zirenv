@@ -10,12 +10,28 @@
 
   outputs =
     inputs@{
+      self,
       flake-parts,
       nixpkgs,
       baskingspot,
       ...
     }:
     flake-parts.lib.mkFlake { inherit inputs; } {
+      flake =
+        let
+          homeModule = import ./nix/home-manager.nix { inherit self; };
+        in
+        {
+          homeManagerModules = {
+            default = homeModule;
+            zirenv = homeModule;
+          };
+          homeModules = {
+            default = homeModule;
+            zirenv = homeModule;
+          };
+        };
+
       systems = [
         "x86_64-linux"
         "aarch64-linux"

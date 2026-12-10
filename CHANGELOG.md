@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A home-manager module (`homeManagerModules.default`, also `homeModules`)
+  installs zirenv under both names and enables `programs.direnv` with it, so
+  home-manager's hooks, `direnv.toml`, and `nix-direnv` option keep working.
+
 - `warn_timeout` parsing is `stdx.time.Duration.parse`, with stdx pinned to a
   main-branch commit until it tags that work. The local parser is gone, and
   `status` spells the duration with stdx's formatter (`1m`, not direnv's

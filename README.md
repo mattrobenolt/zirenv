@@ -141,6 +141,30 @@ zirenv hook fish | source     # in ~/.config/fish/config.fish
 To use it as a drop-in replacement for direnv, symlink it as `direnv`:
 see [Replacing direnv](#replacing-direnv).
 
+## Home Manager
+
+The flake exports `homeManagerModules.default` (also as `homeModules`).
+Add zirenv as an input and import the module:
+
+```nix
+{
+  inputs.zirenv.url = "github:mattrobenolt/zirenv";
+
+  # in the home-manager configuration
+  imports = [ inputs.zirenv.homeManagerModules.default ];
+  programs.zirenv.enable = true;
+}
+```
+
+`programs.zirenv.enable` turns on home-manager's `programs.direnv` with a
+package that provides both `bin/zirenv` and `bin/direnv`. The hooks therefore
+call `direnv`, and anything that shells out to `direnv` (`direnv exec`,
+editor plugins) keeps working. Everything under `programs.direnv` is still
+home-manager's: `config` writes `direnv.toml`, the shell integration flags
+add the hooks, and `nix-direnv.enable` behaves as it does for direnv.
+`programs.zirenv.package` overrides the package when you build zirenv
+yourself.
+
 ## Replacing direnv
 
 Install the same binary as `direnv` with a symlink:
