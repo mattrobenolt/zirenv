@@ -170,6 +170,20 @@ Everything under `programs.direnv` is still home-manager's: `config` writes
 `nix-direnv.enable` behaves as it does for direnv. `programs.zirenv.package`
 replaces the zirenv build that gets wrapped.
 
+The flake carries flake-env as an input, so its `use_flake` is one option
+away:
+
+```nix
+programs.zirenv.enable = true;
+programs.zirenv.flake-env.enable = true;
+```
+
+flake-env and nix-direnv both define `use_flake`, so enabling flake-env sets
+`programs.direnv.nix-direnv.enable = false` and an assertion rejects the
+combination if both are turned on. The package is zirenv's pinned flake-env;
+point `programs.zirenv.flake-env.package` at your own `inputs.flake-env` if
+you track it yourself.
+
 ## Replacing direnv
 
 Install the same binary as `direnv` with a symlink:

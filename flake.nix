@@ -6,6 +6,10 @@
       url = "github:baskingspot/nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    flake-env = {
+      url = "github:mattrobenolt/flake-env";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -14,12 +18,13 @@
       flake-parts,
       nixpkgs,
       baskingspot,
+      flake-env,
       ...
     }:
     flake-parts.lib.mkFlake { inherit inputs; } {
       flake =
         let
-          homeModule = import ./nix/home-manager.nix { inherit self; };
+          homeModule = import ./nix/home-manager.nix { inherit self flake-env; };
         in
         {
           homeManagerModules = {

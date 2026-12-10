@@ -6,6 +6,9 @@
   installs zirenv as `direnv` and enables `programs.direnv` with it, so
   home-manager's hooks, `direnv.toml`, and `nix-direnv` option keep working.
   `programs.zirenv.binaries` adds the `zirenv` name as well.
+- `programs.zirenv.flake-env.enable` installs flake-env's direnvrc the way
+  home-manager installs nix-direnv's, from a flake-env input pinned by this
+  flake. Enabling it turns off nix-direnv, since both define `use_flake`.
 
 - `warn_timeout` parsing is `stdx.time.Duration.parse`, with stdx pinned to a
   main-branch commit until it tags that work. The local parser is gone, and

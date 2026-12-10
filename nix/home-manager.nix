@@ -9,6 +9,7 @@
 # for a second spelling.
 {
   self,
+  flake-env,
 }:
 {
   config,
@@ -18,7 +19,9 @@
 }:
 let
   cfg = config.programs.zirenv;
-  zirenv = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  system = pkgs.stdenv.hostPlatform.system;
+  zirenv = self.packages.${system}.default;
+  flakeEnv = flake-env.packages.${system}.default;
   package =
     pkgs.runCommand "zirenv-direnv"
       {
@@ -46,6 +49,20 @@ in
       '';
     };
 
+    flake-env = {
+      enable = lib.mkEnableOption "flake-env integration";
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = flakeEnv;
+        description = ''
+          The flake-env package whose {file}`share/flake-env/direnvrc` is
+          installed into {file}`direnv/lib/`. Override this to follow your own
+          flake-env input instead of the revision zirenv pins.
+        '';
+      };
+    };
+
     binaries = lib.mkOption {
       type = lib.types.nonEmptyListOf (
         lib.types.enum [
@@ -64,8 +81,23 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    programs.direnv.enable = true;
-    programs.direnv.package = lib.mkDefault package;
-  };
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable {
+      programs.direnv.enable = true;
+      programs.direnv.package = lib.mkDefault package;
+    })
+    (lib.mkIf (cfg.enable && cfg.flake-env.enable) {
+      programs.direnv.nix-direnv.enable = lib.mkDefault false;
+      xdg.configFile."direnv/lib/flake-env.sh".source =
+        "${cfg.flake-env.package}/share/flake-env/direnvrc";
+    })
+    {
+      assertions = [
+        {
+          assertion = !(cfg.enable && cfg.flake-env.enable && config.programs.direnv.nix-direnv.enable);
+          message = "programs.zirenv.flake-env replaces nix-direnv: both provide use_flake. Turn one off.";
+        }
+      ];
+    }
+  ];
 }
