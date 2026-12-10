@@ -14,7 +14,7 @@ const posix = std.posix;
 const linux = std.os.linux;
 const c = std.c;
 const Io = std.Io;
-const print = std.debug.print;
+const stdio = @import("stdio.zig");
 const builtin = @import("builtin");
 
 const stdx = @import("stdx");
@@ -48,10 +48,13 @@ fn waitLinux(
     var fds = [_]posix.pollfd{.{ .fd = pidfd, .events = posix.POLL.IN }};
     const ready = posix.poll(&fds, timeoutMilliseconds(timeout)) catch return child.wait(io);
     if (ready == 0) {
-        print("{s}", .{message});
+        // The warning has to land while the child is still running, so this
+        // is the one stderr write that flushes itself.
+        stdio.err.print("{s}", .{message});
+        stdio.err.flush();
         // The deadline passed; wait for the exit with no deadline left.
         _ = posix.poll(&fds, -1) catch |err|
-            std.log.debug("warn wait: {s}", .{@errorName(err)});
+            stdio.debug("warn wait: {s}", .{@errorName(err)});
     }
     return child.wait(io);
 }
@@ -91,7 +94,8 @@ fn waitDarwin(
     );
     if (watched < 0) return child.wait(io);
     if (watched == 0) {
-        print("{s}", .{message});
+        stdio.err.print("{s}", .{message});
+        stdio.err.flush();
         _ = c.kevent(kq, @ptrCast(&change), 0, @ptrCast(&event), 1, null);
     }
     return child.wait(io);

@@ -7,7 +7,6 @@
 const std = @import("std");
 const stdx = @import("stdx");
 const Sha256 = std.crypto.hash.sha2.Sha256;
-const print = std.debug.print;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
@@ -34,7 +33,7 @@ fn lap(label: []const u8) void {
     const delta = now.nanoseconds - timing_last.nanoseconds;
     timing_last = now;
     const micros = @as(f64, @floatFromInt(delta)) / 1000.0;
-    print("timing {s:<8} {d:>7.1} us\n", .{ label, micros });
+    stdio.err.print("timing {s:<8} {d:>7.1} us\n", .{ label, micros });
 }
 
 const cli = @import("cli");
@@ -47,6 +46,7 @@ const EnvDiff = @import("EnvDiff.zig");
 const Rc = @import("Rc.zig");
 const scan = @import("scan.zig");
 const shell = @import("shell.zig");
+const stdio = @import("stdio.zig");
 const stdlib = @import("stdlib.zig").text;
 const watch = @import("watch.zig");
 
@@ -56,29 +56,21 @@ pub fn main(init: process.Init) !void {
     const raw_args = try init.minimal.args.toSlice(arena);
     const env = init.environ_map;
     const self_path = process.executablePathAlloc(io, arena) catch |err| blk: {
-        std.log.debug("executable path: {s}", .{@errorName(err)});
+        stdio.debug("executable path: {s}", .{@errorName(err)});
         break :blk "direnv";
     };
 
     const tokens = try arena.alloc([]const u8, raw_args.len);
     for (raw_args, 0..) |arg, index| tokens[index] = spelling(arg);
 
-    var buffer: [16 * 1024]u8 = undefined;
-    var file_writer: Io.File.Writer = .init(.stdout(), io, &buffer);
-    const out = &file_writer.interface;
-
+    const out = stdio.out.writer();
     run(arena, io, env, tokens, self_path, out) catch |err| {
         // A closed pipe (`zirenv status | head`) is not an error.
-        if (err == error.WriteFailed) process.exit(0);
-        // The message is the only thing that matters now; a failing flush of
-        // already-buffered output cannot be reported anywhere.
-        out.flush() catch |flush_err| {
-            std.log.debug("flush before exit: {s}", .{@errorName(flush_err)});
-        };
-        print("direnv: {s}\n", .{@errorName(err)});
-        process.exit(1);
+        if (err == error.WriteFailed) stdio.exit(0);
+        stdio.err.print("direnv: {s}\n", .{@errorName(err)});
+        stdio.exit(1);
     };
-    try out.flush();
+    stdio.flush();
 }
 
 /// direnv accepts `-json`, `-status`, and `-error` as long options with one
@@ -337,7 +329,7 @@ fn loadRc(
     switch (rc.status(io)) {
         .allowed => {},
         .not_allowed => {
-            print("{s} is blocked. Run `{s} allow` to approve its content\n", .{
+            stdio.err.print("{s} is blocked. Run `{s} allow` to approve its content\n", .{
                 rc.path,
                 Io.Dir.path.basename(config.self_path),
             });
@@ -353,7 +345,7 @@ fn loadRc(
         const shown: EnvDiff = try .build(arena, previous, &new_env);
         try logDiff(arena, config, &shown);
     }
-    if (outcome.failed) print("direnv: error loading {s}\n", .{rc.path});
+    if (outcome.failed) stdio.err.print("direnv: error loading {s}\n", .{rc.path});
 
     try recordContext(arena, io, config, &new_env, rc.path, previous);
     return new_env;
@@ -506,7 +498,7 @@ fn normaliseWatches(
     } else {
         // Do not turn another tool's encoding into a file name. The rc will
         // rebuild the list below.
-        print("direnv: ignoring DIRENV_WATCHES in an unknown format\n", .{});
+        stdio.err.print("direnv: ignoring DIRENV_WATCHES in an unknown format\n", .{});
     }
     const text = try watch.parseText(
         arena,
@@ -661,9 +653,9 @@ fn logDiff(arena: Allocator, config: *const Config, diff: *const EnvDiff) !void 
 
     const joined = try mem.join(arena, " ", parts.items);
     if (mem.find(u8, format, "%s")) |at| {
-        print("{s}export {s}{s}\n", .{ format[0..at], joined, format[at + 2 ..] });
+        stdio.err.print("{s}export {s}{s}\n", .{ format[0..at], joined, format[at + 2 ..] });
     } else {
-        print("{s}\n", .{format});
+        stdio.err.print("{s}\n", .{format});
     }
 }
 
@@ -924,8 +916,8 @@ fn cmdWatchList(
 /// activation, and 1 when it has. It is what `show_dump` is to the debugger.
 fn cmdCurrent(arena: Allocator, io: Io, env: *const process.Environ.Map, cursor: *cli.Args) !void {
     const path = try firstPositional(cursor) orelse return error.InvalidArguments;
-    const stamp_path = env.get("DIRENV_STAMP") orelse process.exit(1);
-    const stamp = watch.stampTime(io, stamp_path) orelse process.exit(1);
+    const stamp_path = env.get("DIRENV_STAMP") orelse stdio.exit(1);
+    const stamp = watch.stampTime(io, stamp_path) orelse stdio.exit(1);
 
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
@@ -942,12 +934,12 @@ fn cmdCurrent(arena: Allocator, io: Io, env: *const process.Environ.Map, cursor:
     try appendEntries(arena, &entries, text);
     for (entries.items) |entry| {
         if (!mem.eql(u8, entry.path, path)) continue;
-        const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch process.exit(1);
-        if (stat.mtime.nanoseconds > stamp.nanoseconds) process.exit(1);
+        const stat = Io.Dir.cwd().statFile(io, entry.path, .{}) catch stdio.exit(1);
+        if (stat.mtime.nanoseconds > stamp.nanoseconds) stdio.exit(1);
         return;
     }
     // A path that is not watched cannot be current.
-    process.exit(1);
+    stdio.exit(1);
 }
 
 /// `watch <shell> <path>...` records paths in the same variable direnv uses.
@@ -1226,7 +1218,7 @@ fn cmdAllow(
                 try Rc.pathHash(arena, rc.path),
             });
             Io.Dir.cwd().deleteTree(io, dir) catch |err| {
-                std.log.debug("remove allowed-required: {s}", .{@errorName(err)});
+                stdio.debug("remove allowed-required: {s}", .{@errorName(err)});
             };
         },
     }
@@ -1326,14 +1318,14 @@ fn allowRequired(arena: Allocator, io: Io, config: *const Config, rc_path: []con
         const file = try Io.Dir.cwd().createFile(io, marker, .{});
         defer file.close(io);
         try file.writeStreamingAll(io, body);
-        print("direnv: allowing {s}\n", .{relative});
+        stdio.err.print("direnv: allowing {s}\n", .{relative});
     }
 }
 
 fn cmdReload(arena: Allocator, io: Io, config: *const Config) !void {
     const rc = (try Rc.find(arena, io, config)) orelse return error.NoRcFound;
     try rc.touch(io);
-    print("direnv: reloading\n", .{});
+    stdio.err.print("direnv: reloading\n", .{});
 }
 
 const LogKind = enum { status, @"error" };
@@ -1355,7 +1347,7 @@ fn cmdLog(config: *const Config, cursor: *cli.Args) !void {
     if (kind == null or message == null) return error.InvalidArguments;
     // The colours are the caller's config, which the rc context already
     // resolved; this command only exists for scripts written against it.
-    print("{s}\n", .{message.?});
+    stdio.err.print("{s}\n", .{message.?});
 }
 
 /// An allow entry is stale when its rc is gone, or when the rc's contents no
@@ -1425,7 +1417,7 @@ fn pruneRequired(
             if (mem.eql(u8, valid_rc.hash, entry.name)) break valid_rc.path;
         } else {
             Io.Dir.cwd().deleteTree(io, subdir) catch |err|
-                std.log.debug("prune required dir: {s}", .{@errorName(err)});
+                stdio.debug("prune required dir: {s}", .{@errorName(err)});
             continue;
         };
         const rc_dir = Io.Dir.path.dirname(rc_path) orelse ".";
@@ -1456,12 +1448,12 @@ fn pruneRequiredFiles(
         const target = try Io.Dir.path.join(arena, &.{ rc_dir, relative });
         const current = Rc.contentsHash(arena, io, target) catch {
             Io.Dir.cwd().deleteFile(io, marker) catch |err|
-                std.log.debug("prune required file: {s}", .{@errorName(err)});
+                stdio.debug("prune required file: {s}", .{@errorName(err)});
             continue;
         };
         if (!mem.eql(u8, current, entry.name)) {
             Io.Dir.cwd().deleteFile(io, marker) catch |err|
-                std.log.debug("prune required file: {s}", .{@errorName(err)});
+                stdio.debug("prune required file: {s}", .{@errorName(err)});
         }
     }
 }
@@ -1591,8 +1583,8 @@ fn cmdExec(
     });
     const term = try child.wait(io);
     switch (term) {
-        .exited => |code| if (code != 0) process.exit(@intCast(code)),
-        else => process.exit(1),
+        .exited => |code| if (code != 0) stdio.exit(@intCast(code)),
+        else => stdio.exit(1),
     }
 }
 

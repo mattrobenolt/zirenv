@@ -16,6 +16,7 @@ const Io = std.Io;
 const testing = std.testing;
 const process = std.process;
 const Config = @import("Config.zig");
+const stdio = @import("stdio.zig");
 const declare = @import("declare.zig");
 const shell = @import("shell.zig");
 const scan = @import("scan.zig");
@@ -46,7 +47,7 @@ pub fn run(
     const dump_path = try tempPath(arena, io);
     defer Io.Dir.cwd().deleteFile(io, dump_path) catch |err| switch (err) {
         error.FileNotFound => {},
-        else => std.log.debug("remove dump: {s}", .{@errorName(err)}),
+        else => stdio.debug("remove dump: {s}", .{@errorName(err)}),
     };
 
     const libs = readLibs(arena, io, config) catch &.{};

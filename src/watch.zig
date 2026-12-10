@@ -23,6 +23,7 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
+const stdio = @import("stdio.zig");
 const Writer = Io.Writer;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -287,7 +288,7 @@ pub fn writeStamp(
     Io.Dir.cwd().setTimestampsNow(io, path, .{}) catch |err| switch (err) {
         // The stamp is optional: a failure means every watch looks stale, and
         // the next activation writes another one.
-        else => std.log.debug("stamp timestamps: {s}", .{@errorName(err)}),
+        else => stdio.debug("stamp timestamps: {s}", .{@errorName(err)}),
     };
     return path;
 }
