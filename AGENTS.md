@@ -65,6 +65,9 @@ is `RELEASING.md`.
 
 ## Style
 
+- Write through `src/stdio.zig`: `stdio.out`, `stdio.err`, `stdio.debug`, and
+  `stdio.exit`. A raw `process.exit` drops buffered output.
+
 House style is the baskingspot `zig-017` skill, plus Tiger Style where they
 disagree: functions under 70 lines, explicit widths over `usize`, an enum over
 a bool, no hand-rolled container that `std` already ships, and comments that
