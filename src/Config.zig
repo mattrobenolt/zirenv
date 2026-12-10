@@ -11,6 +11,7 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const Io = std.Io;
 const process = std.process;
+const testing = std.testing;
 const Duration = stdx.time.Duration;
 
 const Config = @This();
@@ -69,7 +70,7 @@ pub fn init(
         .log_filter = null,
         .log_color = !mem.eql(u8, env.get("TERM") orelse "", "dumb"),
         .whitelist_prefix = &.{},
-        .whitelist_prefixes = emptyPrefixMap(),
+        .whitelist_prefixes = emptyPrefixMap(gpa),
         .whitelist_exact = &.{},
     };
     if (env.get("DIRENV_LOG_FORMAT")) |format| config.log_format = format;
@@ -198,9 +199,8 @@ fn prefixMap(gpa: Allocator, prefixes: []const []const u8) !PrefixMap {
 }
 
 /// A map with nothing in it, for a config that never sets a prefix.
-fn emptyPrefixMap() PrefixMap {
-    const entries: []const struct { []const u8, void } = &.{};
-    return PrefixMap.init(entries, std.heap.page_allocator) catch unreachable;
+fn emptyPrefixMap(gpa: Allocator) PrefixMap {
+    return PrefixMap.init(&.{}, gpa) catch unreachable;
 }
 
 fn expandTilde(gpa: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
@@ -267,8 +267,6 @@ fn cacheDir(
     if (env.get("XDG_CACHE_HOME")) |base| return Io.Dir.path.join(gpa, &.{ base, "direnv" });
     return Io.Dir.path.join(gpa, &.{ home, ".cache", "direnv" });
 }
-
-const testing = std.testing;
 
 test "xdg directories follow the environment" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
