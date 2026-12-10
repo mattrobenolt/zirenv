@@ -14,6 +14,7 @@ const posix = std.posix;
 const linux = std.os.linux;
 const c = std.c;
 const Io = std.Io;
+const testing = std.testing;
 const stdio = @import("stdio.zig");
 const builtin = @import("builtin");
 
@@ -111,8 +112,8 @@ fn timeoutMilliseconds(timeout: Duration) i32 {
 }
 
 test "a nonzero timeout never rounds down to no wait" {
-    try std.testing.expectEqual(@as(i32, 1), timeoutMilliseconds(.fromNanoseconds(1)));
-    try std.testing.expectEqual(@as(i32, 1), timeoutMilliseconds(.fromMilliseconds(1)));
-    try std.testing.expectEqual(@as(i32, 1500), timeoutMilliseconds(.fromMilliseconds(1500)));
-    try std.testing.expectEqual(@as(i32, 100_000), timeoutMilliseconds(.fromSecondsComptime(100)));
+    try testing.expectEqual(@as(i32, 1), timeoutMilliseconds(.fromNanoseconds(1)));
+    try testing.expectEqual(@as(i32, 1), timeoutMilliseconds(.fromMilliseconds(1)));
+    try testing.expectEqual(@as(i32, 1500), timeoutMilliseconds(.fromMilliseconds(1500)));
+    try testing.expectEqual(@as(i32, 100_000), timeoutMilliseconds(.fromSecondsComptime(100)));
 }
