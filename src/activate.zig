@@ -129,7 +129,6 @@ fn buildScript(
     const prelude = if (config.strict_env) "set -euo pipefail\n" else "";
 
     var body: []const u8 = stdlib_source;
-    var subset: ?[]const u8 = null;
     if (!is_dotenv and !scan.needsEverything(rc_contents)) {
         switch (try stdlibSubset(arena, rc_contents, libs, skip_libs)) {
             .bootstrap => {
@@ -137,19 +136,14 @@ fn buildScript(
                 // smaller than the smallest useful subset.
                 return arena.print("{s}{s}", .{ prelude, bootstrap_script });
             },
-            .subset => |text| {
-                subset = text;
-                body = text;
-            },
+            .subset => |text| body = text,
             .full => {},
         }
     }
-    defer if (subset) |text| arena.free(text);
 
     // The stdlib is spliced in, not fetched by `eval "$(...)"`: one parse, one
     // process. The path inside it is escaped once, here.
     const escaped_self = try shell.escape(arena, config.self_path);
-    defer arena.free(escaped_self);
     const rendered = try mem.replaceOwned(
         u8,
         arena,
@@ -157,7 +151,6 @@ fn buildScript(
         "__DIRENV_SELF__",
         escaped_self,
     );
-    defer arena.free(rendered);
     const function_name = if (is_dotenv) "dotenv" else "source_env";
 
     return arena.print("{s}{s}\n__main__ {s} \"$1\"\n", .{ prelude, rendered, function_name });
@@ -207,7 +200,6 @@ fn stdlibSubset(
     skip_libs: bool,
 ) scan.ClosureError!Stdlib {
     const list = try scan.functions(arena, stdlib_source);
-    defer arena.free(list);
 
     var roots: std.ArrayList([]const u8) = .empty;
     defer roots.deinit(arena);
@@ -276,7 +268,6 @@ fn shouldSkipLibs(
     if (scan.needsEverything(rc_contents)) return false;
     for (libs) |lib| {
         const names = try scan.functionNames(arena, lib);
-        defer arena.free(names);
         if (scan.mentionsAny(rc_contents, names)) return false;
     }
     return true;

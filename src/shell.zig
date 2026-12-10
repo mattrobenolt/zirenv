@@ -165,14 +165,9 @@ pub fn escape(gpa: Allocator, text: []const u8) Allocator.Error![]const u8 {
     return out;
 }
 
-pub fn writeExport(writer: *Writer, gpa: Allocator, kind: Kind, diff: *const EnvDiff) !void {
+pub fn writeExport(writer: *Writer, arena: Allocator, kind: Kind, diff: *const EnvDiff) !void {
     // Everything here is a small string with the same lifetime: one line of
-    // shell. The arena frees the lot at once, and a failing allocation leaves
-    // no partial frees to get wrong.
-    var arena_allocator: ArenaAllocator = .init(gpa);
-    defer arena_allocator.deinit();
-    const arena = arena_allocator.allocator();
-
+    // shell, owned by the caller's arena.
     // Sorted so two runs of the same activation produce the same bytes. A
     // shell does not care, but a diff in a test does.
     const names = try arena.alloc([]const u8, diff.next.count() + diff.prev.count());
@@ -534,9 +529,12 @@ test "a fish export writes PATH as a list and erases removed names" {
     try diff.next.put("PATH", "/a:/b");
     try diff.next.put("FOO", "a b");
 
+    var arena_allocator: ArenaAllocator = .init(gpa);
+    defer arena_allocator.deinit();
+
     var buffer: [256]u8 = undefined;
     var writer: Writer = .fixed(&buffer);
-    try writeExport(&writer, gpa, .fish, &diff);
+    try writeExport(&writer, arena_allocator.allocator(), .fish, &diff);
     try testing.expectEqualStrings(
         "set -x -g 'FOO' 'a b';set -e -g 'GONE';set -x -g PATH '/a' '/b';",
         writer.buffered(),
