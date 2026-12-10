@@ -6,6 +6,11 @@
   main-branch commit until it tags that work. The local parser is gone, and
   `status` spells the duration with stdx's formatter (`1m`, not direnv's
   `1m0s`).
+- The warning no longer uses a signal handler. The child wait is watchable:
+  `pidfd_open` plus `poll` on Linux, `kqueue` with `EVFILT_PROC` on macOS.
+  When the deadline passes, the waiting thread prints the line and waits
+  again without one. No static message, no thread, and macOS is millisecond
+  instead of whole-second.
 
 ## 0.2.0
 

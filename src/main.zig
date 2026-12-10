@@ -46,7 +46,6 @@ const dotenv = @import("dotenv.zig");
 const EnvDiff = @import("EnvDiff.zig");
 const Rc = @import("Rc.zig");
 const scan = @import("scan.zig");
-const warn = @import("warn.zig");
 const shell = @import("shell.zig");
 const stdlib = @import("stdlib.zig").text;
 const watch = @import("watch.zig");
@@ -343,17 +342,6 @@ fn loadRc(
         },
         .denied => return blockedContext(gpa, io, config, rc.path, previous),
     }
-
-    // The message is preformatted so the signal handler only writes. A path
-    // too long for the buffer loses the warning, not the activation.
-    var message_buffer: [1024]u8 = undefined;
-    const warn_text = mem.print(
-        &message_buffer,
-        "direnv: {s} is taking a while to execute. Use CTRL-C to give up.\n",
-        .{rc.path},
-    ) catch "";
-    var timer = warn.Timer.arm(warn_text, config.warn_timeout);
-    defer timer.disarm();
 
     const outcome = try activate.run(gpa, io, config, rc.path, rc.contents, previous);
     var new_env = outcome.env;

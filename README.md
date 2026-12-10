@@ -182,8 +182,6 @@ version from `build.zig.zon`.
 - Fish's `direnv_fish_mode` is not implemented. direnv's opt-in modes move the
   export to `fish_preexec` so the prompt draws before the environment changes;
   zirenv always exports on `fish_prompt`, the default.
-- `warn_timeout` has one-second resolution on macOS and millisecond resolution
-  on Linux. direnv is millisecond everywhere.
 
 ## Development
 

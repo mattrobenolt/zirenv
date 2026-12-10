@@ -1,81 +1,114 @@
-//! The `warn_timeout` message: one line to stderr if an activation runs long.
+//! The `warn_timeout` line: one message if an activation outlives its timeout.
 //!
-//! The timer is a POSIX interval timer, armed for the one `fork`+`exec`+source
-//! that the timeout exists to catch. It costs two syscalls, so an activation
-//! that finishes on time pays nothing for a feature that almost never fires. A
-//! thread would cost ~100 µs on every activation instead.
+//! No signal handler, no thread. The wait itself becomes watchable: a pidfd
+//! with `poll` on Linux, `kqueue` with `EVFILT_PROC` on macOS. When the
+//! deadline passes first, the thread that is already waiting prints the line
+//! and then waits for the child without a deadline. If the platform refuses
+//! the watch (an old kernel, a seccomp filter, a child that exited during
+//! setup), the plain wait still happens and only the warning is lost.
 
 const std = @import("std");
 const stdx = @import("stdx");
 const builtin = @import("builtin");
-const assert = std.debug.assert;
+const process = std.process;
+const time = std.time;
 const posix = std.posix;
 const linux = std.os.linux;
-const time = std.time;
+const c = std.c;
+const child_mod = process.Child;
 const Duration = stdx.time.Duration;
+const Io = std.Io;
+const print = std.debug.print;
 
-var message: [1024]u8 = undefined;
-var message_len: usize = 0;
-
-pub const Timer = struct {
-    armed: bool,
-
-    /// Copies `text` into a static buffer the signal handler can write, then
-    /// arms SIGALRM. A zero timeout and an empty message both leave the timer
-    /// disarmed.
-    pub fn arm(text: []const u8, timeout: Duration) Timer {
-        if (timeout.nanoseconds == 0 or text.len == 0) return .{ .armed = false };
-        assert(text.len <= message.len);
-        @memcpy(message[0..text.len], text);
-        message_len = text.len;
-
-        const action: posix.Sigaction = .{
-            .handler = .{ .handler = onAlarm },
-            .mask = posix.sigemptyset(),
-            .flags = posix.SA.RESTART,
-        };
-        posix.sigaction(.ALRM, &action, null);
-        setTimer(timeout);
-        return .{ .armed = true };
-    }
-
-    pub fn disarm(self: Timer) void {
-        if (!self.armed) return;
-        setTimer(.zero);
-    }
-};
-
-fn onAlarm(_: posix.SIG) callconv(.c) void {
-    const bytes = message[0..message_len];
-    if (builtin.os.tag == .linux) {
-        _ = linux.write(2, bytes.ptr, bytes.len);
-    } else {
-        _ = std.c.write(2, bytes.ptr, bytes.len);
-    }
+pub fn wait(
+    io: Io,
+    child: *child_mod,
+    timeout: Duration,
+    message: []const u8,
+) child_mod.WaitError!child_mod.Term {
+    if (timeout.nanoseconds == 0) return child.wait(io);
+    if (builtin.os.tag == .linux) return waitLinux(io, child, timeout, message);
+    if (builtin.os.tag == .macos) return waitDarwin(io, child, timeout, message);
+    return child.wait(io);
 }
 
-/// A zero duration disarms. Linux gets microsecond resolution from
-/// `setitimer`; macOS, which always links libc, falls back to `alarm(2)`, so a
-/// timeout is rounded up to a whole second there.
-fn setTimer(timeout: Duration) void {
-    if (builtin.os.tag == .linux) {
-        const seconds = timeout.nanoseconds / time.ns_per_s;
-        var micros = (timeout.nanoseconds % time.ns_per_s) / time.ns_per_us;
-        // A sub-microsecond timeout would otherwise become {0, 0}, which
-        // disarms the timer instead of firing it.
-        if (timeout.nanoseconds != 0 and seconds == 0 and micros == 0) micros = 1;
+fn waitLinux(
+    io: Io,
+    child: *child_mod,
+    timeout: Duration,
+    message: []const u8,
+) child_mod.WaitError!child_mod.Term {
+    const pid = child.id orelse return child.wait(io);
+    const opened = linux.pidfd_open(pid, 0);
+    if (linux.errno(opened) != .SUCCESS) return child.wait(io);
 
-        const spec: linux.itimerspec = .{
-            .it_interval = .{ .sec = 0, .nsec = 0 },
-            // The syscall takes the old `timeval`, so the field std names
-            // `nsec` is read as microseconds; passing nanoseconds gets EINVAL
-            // for every value below one second.
-            .it_value = .{ .sec = @intCast(seconds), .nsec = @intCast(micros) },
-        };
-        _ = linux.setitimer(@backingInt(linux.ITIMER.REAL), &spec, null);
-    } else {
-        const whole = timeout.nanoseconds / time.ns_per_s;
-        const seconds = whole + @as(u64, @intFromBool(timeout.nanoseconds % time.ns_per_s != 0));
-        _ = std.c.alarm(@intCast(seconds));
+    const pidfd: posix.fd_t = @intCast(opened);
+    defer _ = linux.close(pidfd);
+
+    var fds = [_]posix.pollfd{.{ .fd = pidfd, .events = posix.POLL.IN }};
+    const ready = posix.poll(&fds, timeoutMilliseconds(timeout)) catch return child.wait(io);
+    if (ready == 0) {
+        print("{s}", .{message});
+        // The deadline passed; wait for the exit with no deadline left.
+        _ = posix.poll(&fds, -1) catch |err|
+            std.log.debug("warn wait: {s}", .{@errorName(err)});
     }
+    return child.wait(io);
+}
+
+fn waitDarwin(
+    io: Io,
+    child: *child_mod,
+    timeout: Duration,
+    message: []const u8,
+) child_mod.WaitError!child_mod.Term {
+    const pid = child.id orelse return child.wait(io);
+    const kq = c.kqueue();
+    if (kq < 0) return child.wait(io);
+    defer _ = c.close(kq);
+
+    var change: c.Kevent = .{
+        .ident = @intCast(pid),
+        .filter = c.EVFILT.PROC,
+        .flags = c.EV.ADD | c.EV.ONESHOT,
+        .fflags = c.NOTE.EXIT,
+        .data = 0,
+        .udata = 0,
+    };
+    var event: c.Kevent = undefined;
+    var deadline: c.timespec = .{
+        .sec = @intCast(timeout.nanoseconds / time.ns_per_s),
+        .nsec = @intCast(timeout.nanoseconds % time.ns_per_s),
+    };
+
+    const watched = c.kevent(
+        kq,
+        @ptrCast(&change),
+        1,
+        @ptrCast(&event),
+        1,
+        &deadline,
+    );
+    if (watched < 0) return child.wait(io);
+    if (watched == 0) {
+        print("{s}", .{message});
+        _ = c.kevent(kq, @ptrCast(&change), 0, @ptrCast(&event), 1, null);
+    }
+    return child.wait(io);
+}
+
+/// `poll` counts milliseconds and treats 0 as "do not wait", so a nonzero
+/// timeout smaller than a millisecond rounds up to one.
+fn timeoutMilliseconds(timeout: Duration) i32 {
+    const whole = timeout.nanoseconds / time.ns_per_ms;
+    const rounded = whole + @intFromBool(timeout.nanoseconds % time.ns_per_ms != 0);
+    const ceiling: u64 = @intCast(std.math.maxInt(i32));
+    return @intCast(@min(rounded, ceiling));
+}
+
+test "a nonzero timeout never rounds down to no wait" {
+    try std.testing.expectEqual(@as(i32, 1), timeoutMilliseconds(.fromNanoseconds(1)));
+    try std.testing.expectEqual(@as(i32, 1), timeoutMilliseconds(.fromMilliseconds(1)));
+    try std.testing.expectEqual(@as(i32, 1500), timeoutMilliseconds(.fromMilliseconds(1500)));
+    try std.testing.expectEqual(@as(i32, 100_000), timeoutMilliseconds(.fromSecondsComptime(100)));
 }

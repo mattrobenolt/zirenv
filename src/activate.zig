@@ -18,6 +18,7 @@ const Config = @import("Config.zig");
 const declare = @import("declare.zig");
 const shell = @import("shell.zig");
 const scan = @import("scan.zig");
+const warn = @import("warn.zig");
 
 pub const Outcome = struct {
     env: process.Environ.Map,
@@ -82,7 +83,19 @@ pub fn run(
         .stderr = .inherit,
     }) catch return error.SpawnFailed;
 
-    const term = child.wait(io) catch return error.SpawnFailed;
+    // Preformatted because the line is printed from the wait, after the
+    // deadline passes. A path too long for the buffer loses the warning, not
+    // the activation.
+    var message_buffer: [1024]u8 = undefined;
+    const message = if (config.warn_timeout.nanoseconds == 0)
+        ""
+    else
+        mem.print(
+            &message_buffer,
+            "direnv: {s} is taking a while to execute. Use CTRL-C to give up.\n",
+            .{rc_path},
+        ) catch "";
+    const term = warn.wait(io, &child, config.warn_timeout, message) catch return error.SpawnFailed;
     const failed = switch (term) {
         .exited => |code| code != 0,
         else => true,

@@ -143,9 +143,7 @@ check_forms() {
 @test "warn_timeout speaks while a slow envrc runs" {
   dir=$BATS_TEST_TMPDIR/slow
   mkdir -p "$dir"
-  # The timer has millisecond resolution on Linux and rounds up to whole
-  # seconds on macOS, where the timeout becomes one second.
-  printf 'sleep 1.5\n' >"$dir/.envrc"
+  printf 'sleep 0.5\n' >"$dir/.envrc"
   ( cd "$dir" && clean "$home" "$ZIRENV" allow ) >/dev/null 2>&1
   run env -i HOME="$home" PATH="$base_path" TERM=dumb DIRENV_WARN_TIMEOUT=200ms \
     bash -c "cd '$dir' && '$ZIRENV' export bash 2>&1 >/dev/null"
