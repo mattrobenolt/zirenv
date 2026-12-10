@@ -50,7 +50,8 @@ is `RELEASING.md`.
 
 ## Verification
 
-- `zig build test` runs tests, `zig fmt --check`, and ziglint.
+- `zig build test` runs tests, `zig fmt --check`, ziglint, and compiles the
+  executable (the only pass that analyzes every command).
 - `just parity` compares the evaluated environment against the installed
   direnv in `test/parity.bats`, including the fish exports evaluated by fish.
   A change to escaping, diffing, or the stdlib must keep it green.

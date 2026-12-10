@@ -70,6 +70,10 @@ pub fn build(b: *std.Build) void {
     run_tests.addPassthruArgs();
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);
+    // Tests do not instantiate every command; compiling the executable does.
+    // Without this, a type error in, say, `dotenv` only shows up in the
+    // `hook` recipe's build.
+    test_step.dependOn(&exe.step);
 
     if (b.lazyImport(@This(), "testingx")) |testingx| {
         const bench_dep = b.dependencyLazy("testingx", .{ .target = target }) catch unreachable;
