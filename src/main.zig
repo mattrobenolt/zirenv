@@ -100,8 +100,10 @@ fn spelling(token: []const u8) []const u8 {
 const Command = enum {
     allow,
     apply_dump,
+    @"apply-dump",
     block,
     check_required,
+    @"check-required",
     current,
     deny,
     disallow,
@@ -120,20 +122,21 @@ const Command = enum {
     reload,
     revoke,
     show_dump,
+    @"show-dump",
     status,
     stdlib,
     version,
     watch,
     watch_dir,
+    @"watch-dir",
     watch_list,
+    @"watch-list",
     watch_print,
+    @"watch-print",
 };
 
 fn parseCommand(name: []const u8) !Command {
-    var buffer: [48]u8 = undefined;
-    if (name.len > buffer.len) return error.UnknownCommand;
-    for (name, 0..) |byte, index| buffer[index] = if (byte == '-') '_' else byte;
-    return std.meta.stringToEnum(Command, buffer[0..name.len]) orelse error.UnknownCommand;
+    return std.meta.stringToEnum(Command, name) orelse error.UnknownCommand;
 }
 
 fn run(
@@ -170,8 +173,8 @@ fn run(
     return switch (try parseCommand(name)) {
         .allow, .permit, .grant => cmdAllow(gpa, io, &config, &cursor, .allow, out),
         .block, .deny, .disallow, .revoke => cmdAllow(gpa, io, &config, &cursor, .deny, out),
-        .apply_dump => cmdApplyDump(gpa, io, env, &cursor, out),
-        .check_required => cmdCheckRequired(gpa, io, &config, &cursor, out),
+        .apply_dump, .@"apply-dump" => cmdApplyDump(gpa, io, env, &cursor, out),
+        .check_required, .@"check-required" => cmdCheckRequired(gpa, io, &config, &cursor, out),
         .current => cmdCurrent(gpa, io, env, &cursor),
         .dotenv => cmdDotenv(gpa, io, env, &cursor, out),
         .dump => cmdDump(gpa, io, env, &cursor, out),
@@ -184,13 +187,13 @@ fn run(
         .log => cmdLog(&config, &cursor),
         .prune => cmdPrune(gpa, io, &config, out),
         .reload => cmdReload(gpa, io, &config),
-        .show_dump => cmdShowDump(gpa, io, env, &cursor, out),
+        .show_dump, .@"show-dump" => cmdShowDump(gpa, io, env, &cursor, out),
         .status => cmdStatus(gpa, io, env, &config, &cursor, out),
         .stdlib => cmdStdlib(gpa, self_path, out),
         .version => cmdVersion(&cursor, out),
-        .watch, .watch_dir => cmdWatch(gpa, io, env, &cursor, out),
-        .watch_list => cmdWatchList(gpa, io, env, &cursor, out),
-        .watch_print => cmdWatchPrint(gpa, io, env, &cursor, out),
+        .watch, .watch_dir, .@"watch-dir" => cmdWatch(gpa, io, env, &cursor, out),
+        .watch_list, .@"watch-list" => cmdWatchList(gpa, io, env, &cursor, out),
+        .watch_print, .@"watch-print" => cmdWatchPrint(gpa, io, env, &cursor, out),
     };
 }
 
