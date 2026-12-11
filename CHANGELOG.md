@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Shell quoting is `stdx.shell`, and the stdx pin moves to the commit that
+  carries it. zirenv keeps the dialect dispatch and streams `export` words
+  instead of allocating an escaped copy of every value; the escape tables and
+  their shape tests are gone. The byte tests that remain check the wrapper
+  picks the right dialect, and they still pass unchanged.
+
 - `dotenv` parses with `stdx.dotenv`'s ruby dialect, the grammar direnv
   ports: dotted keys, `KEY: value`, CR line endings, and greedy multiline
   quotes. The command honors its shell argument and expands `${PWD}` against

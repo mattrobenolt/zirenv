@@ -2,11 +2,12 @@
 //!
 //! zsh, bash, and fish. direnv also supports pwsh, tcsh, elvish, murex, vim,
 //! gha, systemd, gzenv, and json; every one of those costs a formatter and a
-//! hook nobody here runs. The escaping is byte-identical to direnv's, because
-//! a dropped backslash breaks a shell in a way users blame on the environment,
-//! not the tool.
+//! hook nobody here runs. Quoting comes from `stdx.shell`, byte-identical to
+//! direnv's, because a dropped backslash breaks a shell in a way users blame
+//! on the environment, not the tool.
 
 const std = @import("std");
+const stdx = @import("stdx");
 const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
@@ -28,141 +29,26 @@ pub const Kind = enum {
     }
 };
 
-const ack: u8 = 0x06;
-const tab: u8 = 0x09;
-const lf: u8 = 0x0a;
-const cr: u8 = 0x0d;
-const us: u8 = 0x1f;
-const amperstand: u8 = '&';
-const single_quote: u8 = '\'';
-const plus: u8 = '+';
-const nine: u8 = '9';
-const question: u8 = '?';
-const uppercase_z: u8 = 'Z';
-const open_bracket: u8 = '[';
-const backslash_char: u8 = '\\';
-const underscore: u8 = '_';
-const close_bracket: u8 = ']';
-const backtick: u8 = '`';
-const tilde: u8 = '~';
-const del: u8 = 0x7f;
-
-const Shape = enum {
-    /// Safe bare, so the value can stay unquoted.
-    literal,
-    /// Written as-is, but the value needs the `$'...'` wrapper: the byte is
-    /// legal inside ANSI quoting and illegal or risky outside it.
-    quoted,
-    /// A backslash before the byte, inside `$'...'`.
-    backslashed,
-    /// `\xNN`.
-    hex,
-    /// `\t`, `\n`, `\r`.
-    named,
-};
-
-fn shape(byte: u8) Shape {
-    if (byte == ack) return .hex;
-    if (byte == tab) return .named;
-    if (byte == lf) return .named;
-    if (byte == cr) return .named;
-    if (byte <= us) return .hex;
-    if (byte <= amperstand) return .quoted;
-    if (byte == single_quote) return .backslashed;
-    if (byte <= plus) return .quoted;
-    if (byte <= nine) return .literal;
-    if (byte <= question) return .quoted;
-    if (byte <= uppercase_z) return .literal;
-    if (byte == open_bracket) return .quoted;
-    if (byte == backslash_char) return .backslashed;
-    if (byte == underscore) return .literal;
-    if (byte <= close_bracket) return .quoted;
-    if (byte <= backtick) return .quoted;
-    if (byte <= tilde) return .quoted;
-    if (byte == del) return .hex;
-    return .hex;
+/// One shell word for bash or zsh, allocated for callers that build the
+/// surrounding text themselves. `writePosixVar` streams the same quoting.
+pub fn escape(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    return quoteOwned(arena, .bash, text);
 }
 
-fn hexChars(byte: u8, out: *[2]u8) void {
-    const digits = "0123456789abcdef";
-    out[0] = digits[byte >> 4];
-    out[1] = digits[byte & 0x0f];
+/// The fish spelling of `escape`.
+pub fn fishEscape(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    return quoteOwned(arena, .fish, text);
 }
 
-/// Escapes one string for `eval` in bash or zsh.
-///
-/// A value with nothing to escape comes back raw, so `PATH=/usr/bin` stays
-/// readable in a trace. Anything else is wrapped in `$'...'`, where newlines,
-/// control bytes, and non-ASCII bytes are spelled out. The result is one line
-/// and ASCII, which is what keeps a shell trace legible.
-pub fn escape(gpa: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    if (text.len == 0) return gpa.dupe(u8, "''");
-
-    var escaped: bool = false;
-    var size: usize = 0;
-    for (text) |byte| {
-        switch (shape(byte)) {
-            .literal => size += 1,
-            .quoted => {
-                escaped = true;
-                size += 1;
-            },
-            .backslashed => {
-                escaped = true;
-                size += 2;
-            },
-            .named => {
-                escaped = true;
-                size += 2;
-            },
-            .hex => {
-                escaped = true;
-                size += 4;
-            },
-        }
-    }
-
-    // `$'` plus the body plus `'`.
-    const out = try gpa.alloc(u8, if (escaped) size + 3 else size);
-    var index: usize = 0;
-    if (escaped) {
-        out[0] = '$';
-        out[1] = '\'';
-        index = 2;
-    }
-    for (text) |byte| {
-        switch (shape(byte)) {
-            .literal, .quoted => {
-                out[index] = byte;
-                index += 1;
-            },
-            .backslashed => {
-                out[index] = '\\';
-                out[index + 1] = byte;
-                index += 2;
-            },
-            .named => {
-                out[index] = '\\';
-                out[index + 1] = switch (byte) {
-                    tab => 't',
-                    lf => 'n',
-                    else => 'r',
-                };
-                index += 2;
-            },
-            .hex => {
-                var digits: [2]u8 = undefined;
-                hexChars(byte, &digits);
-                out[index] = '\\';
-                out[index + 1] = 'x';
-                out[index + 2] = digits[0];
-                out[index + 3] = digits[1];
-                index += 4;
-            },
-        }
-    }
-    if (escaped) out[index] = '\'';
-    return out;
+fn quoteOwned(
+    arena: Allocator,
+    dialect: stdx.shell.Dialect,
+    text: []const u8,
+) Allocator.Error![]const u8 {
+    var out: Writer.Allocating = .init(arena);
+    defer out.deinit();
+    stdx.shell.quote(dialect, &out.writer, text) catch return error.OutOfMemory;
+    return out.toOwnedSlice();
 }
 
 pub fn writeExport(writer: *Writer, arena: Allocator, kind: Kind, diff: *const EnvDiff) !void {
@@ -187,110 +73,43 @@ pub fn writeExport(writer: *Writer, arena: Allocator, kind: Kind, diff: *const E
     for (names[0..count]) |key| {
         const value = diff.next.get(key);
         switch (kind) {
-            .bash, .zsh => try writePosixVar(writer, arena, key, value),
-            .fish => try writeFishVar(writer, arena, key, value),
+            .bash, .zsh => try writePosixVar(writer, key, value),
+            .fish => try writeFishVar(writer, key, value),
         }
     }
 }
 
-fn writePosixVar(writer: *Writer, arena: Allocator, key: []const u8, value: ?[]const u8) !void {
-    const escaped_key = try escape(arena, key);
+fn writePosixVar(writer: *Writer, key: []const u8, value: ?[]const u8) !void {
     if (value) |text| {
-        const escaped_value = try escape(arena, text);
-        try writer.print("export {s}={s};", .{ escaped_key, escaped_value });
+        try writer.print("export {f}={f};", .{
+            stdx.shell.word(.bash, key),
+            stdx.shell.word(.bash, text),
+        });
     } else {
-        try writer.print("unset {s};", .{escaped_key});
+        try writer.print("unset {f};", .{stdx.shell.word(.bash, key)});
     }
 }
 
 /// `PATH` is a list in fish, not a colon-separated string, so it is the one
 /// variable direnv's formatter splits. Everything else is a quoted scalar.
-fn writeFishVar(writer: *Writer, arena: Allocator, key: []const u8, value: ?[]const u8) !void {
-    const escaped_key = try fishEscape(arena, key);
+fn writeFishVar(writer: *Writer, key: []const u8, value: ?[]const u8) !void {
     if (value) |text| {
         if (mem.eql(u8, key, "PATH")) {
             try writer.writeAll("set -x -g PATH");
             var parts = mem.splitScalar(u8, text, ':');
             while (parts.next()) |part| {
-                try writer.print(" {s}", .{try fishEscape(arena, part)});
+                try writer.print(" {f}", .{stdx.shell.word(.fish, part)});
             }
             try writer.writeByte(';');
             return;
         }
-        const escaped_value = try fishEscape(arena, text);
-        try writer.print("set -x -g {s} {s};", .{ escaped_key, escaped_value });
+        try writer.print("set -x -g {f} {f};", .{
+            stdx.shell.word(.fish, key),
+            stdx.shell.word(.fish, text),
+        });
     } else {
-        try writer.print("set -e -g {s};", .{escaped_key});
+        try writer.print("set -e -g {f};", .{stdx.shell.word(.fish, key)});
     }
-}
-
-const FishShape = enum { literal, backslashed, named, hex };
-
-fn fishShape(byte: u8) FishShape {
-    if (byte == tab or byte == lf or byte == cr) return .named;
-    if (byte <= us) return .hex;
-    if (byte == single_quote or byte == backslash_char) return .backslashed;
-    if (byte <= tilde) return .literal;
-    return .hex;
-}
-
-/// A fish string literal, the way direnv writes one: single quotes, `\` and
-/// `\'` inside them, and every other byte that is not printable ASCII spelled
-/// as an unquoted `\Xnn` escape between two empty quoted runs. Fish has no
-/// `$'...'`, so breaking the quote is the only way to write a control byte.
-pub fn fishEscape(gpa: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    var size: usize = 2;
-    for (text) |byte| {
-        size += switch (fishShape(byte)) {
-            .literal => 1,
-            .backslashed => 2,
-            .named => 4,
-            .hex => 6,
-        };
-    }
-
-    const out = try gpa.alloc(u8, size);
-    var index: usize = 0;
-    out[index] = single_quote;
-    index += 1;
-    for (text) |byte| {
-        switch (fishShape(byte)) {
-            .literal => {
-                out[index] = byte;
-                index += 1;
-            },
-            .backslashed => {
-                out[index] = backslash_char;
-                out[index + 1] = byte;
-                index += 2;
-            },
-            .named => {
-                out[index] = single_quote;
-                out[index + 1] = backslash_char;
-                out[index + 2] = switch (byte) {
-                    tab => 't',
-                    lf => 'n',
-                    else => 'r',
-                };
-                out[index + 3] = single_quote;
-                index += 4;
-            },
-            .hex => {
-                var digits: [2]u8 = undefined;
-                hexChars(byte, &digits);
-                out[index] = single_quote;
-                out[index + 1] = backslash_char;
-                out[index + 2] = 'X';
-                out[index + 3] = digits[0];
-                out[index + 4] = digits[1];
-                out[index + 5] = single_quote;
-                index += 6;
-            },
-        }
-    }
-    out[index] = single_quote;
-    assert(index + 1 == out.len);
-    return out;
 }
 
 fn lessThan(_: void, left: []const u8, right: []const u8) bool {

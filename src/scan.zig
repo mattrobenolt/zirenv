@@ -173,12 +173,12 @@ pub fn wordSet(gpa: Allocator, text: []const u8) Allocator.Error!StringSet {
     errdefer set.deinit(gpa);
     var index: usize = 0;
     while (index < text.len) {
-        if (!stdx.mem.isShellNameByte(text[index])) {
+        if (!stdx.shell.isNameByte(text[index])) {
             index += 1;
             continue;
         }
         const start = index;
-        while (index < text.len and stdx.mem.isShellNameByte(text[index])) index += 1;
+        while (index < text.len and stdx.shell.isNameByte(text[index])) index += 1;
         try set.put(gpa, text[start..index], {});
     }
     return set;
@@ -198,7 +198,7 @@ fn putAll(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
 /// word, so this catches `use flake` and `PATH_add bin` without matching
 /// `use_flake_extra` or a substring inside a string.
 pub fn mentions(text: []const u8, name: []const u8) bool {
-    return stdx.mem.findWord(text, name, stdx.mem.isShellNameByte) != null;
+    return stdx.mem.findWord(text, name, stdx.shell.isNameByte) != null;
 }
 
 pub fn mentionsAny(text: []const u8, names: []const []const u8) bool {
