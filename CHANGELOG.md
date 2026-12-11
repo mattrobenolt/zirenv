@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `dotenv` parses with `stdx.dotenv`'s ruby dialect, the grammar direnv
+  ports: dotted keys, `KEY: value`, CR line endings, and greedy multiline
+  quotes. The command honors its shell argument and expands `${PWD}` against
+  the file's directory, as direnv does. The local parser and its tests are
+  gone; a parity fixture runs both tools and compares the environments.
+
 ## 0.3.0
 
 - A home-manager module (`homeManagerModules.default`, also `homeModules`)

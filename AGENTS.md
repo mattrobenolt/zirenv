@@ -19,11 +19,13 @@ one argument and takes the destination from context.
 - `src/Rc.zig` — finding, hashing, allowing an rc.
 - `src/EnvDiff.zig` — the value stored in `DIRENV_DIFF`.
 - `src/declare.zig` — parsing bash's `export -p`.
-- `src/dotenv.zig` — the `.env` format.
 - `src/watch.zig` — the stamp and the watch list the hook reads.
-- `src/shell.zig` — escaping and the two hooks.
+- `src/shell.zig` — escaping and the three hooks.
+- `src/stdio.zig` — the buffered stdout and stderr streams.
 - `src/stdlib.sh` — the bash functions an `.envrc` can call. Patched from
   direnv's, MIT, and embedded into the binary at build time.
+- `.env` parsing is `stdx.dotenv` with the ruby dialect, the grammar direnv's
+  parser accepts.
 
 ## Two rules that are load-bearing
 

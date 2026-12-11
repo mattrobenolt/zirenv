@@ -41,7 +41,6 @@ const cli = @import("cli");
 const activate = @import("activate.zig");
 const Config = @import("Config.zig");
 const declare = @import("declare.zig");
-const dotenv = @import("dotenv.zig");
 const EnvDiff = @import("EnvDiff.zig");
 const Rc = @import("Rc.zig");
 const scan = @import("scan.zig");
@@ -985,18 +984,72 @@ fn cmdDotenv(
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    _ = env;
-    _ = try firstPositional(cursor); // the shell name, unused
+    const shell_name = try firstPositional(cursor) orelse "bash";
+    const kind = shell.Kind.detect(shell_name) orelse return error.UnknownShell;
     const target = try firstPositional(cursor) orelse ".env";
     const text = Io.Dir.cwd().readFileAlloc(io, target, arena, .limited(1 << 20)) catch
         return error.FileNotFound;
-    var parsed = try dotenv.parse(arena, text);
-    defer parsed.deinit();
+
+    // direnv hands the parser the .env file's directory as PWD, so `${PWD}` in
+    // a value means the directory the file lives in, not the process's.
+    const absolute_target = try absolute(
+        arena,
+        try process.currentPathAlloc(io, arena),
+        target,
+    );
+    const parse_dir = Io.Dir.path.dirname(absolute_target) orelse ".";
+
+    const Lookup = struct {
+        const Self = @This();
+
+        env: *const process.Environ.Map,
+        pwd: []const u8,
+
+        pub fn get(self: Self, name: []const u8) ?[]const u8 {
+            if (mem.eql(u8, name, "PWD")) return self.pwd;
+            return self.env.get(name);
+        }
+    };
+    const lookup: Lookup = .{ .env = env, .pwd = parse_dir };
+
+    // Generated buffers instead of an allocator in the parser: entries at one
+    // per three source bytes, scratch at the documented worst case, and an
+    // expansion buffer that doubles when a value outgrows it.
+    var entries_capacity = text.len / 3 + 1;
+    var scratch_capacity = text.len * 2 + 1;
+    var expanded_capacity = text.len * 4 + 64;
+    const doc = while (true) {
+        const entries = try arena.alloc(stdx.dotenv.Entry, entries_capacity);
+        const scratch = try arena.alloc(u8, scratch_capacity);
+        const expanded = try arena.alloc(u8, expanded_capacity);
+        break stdx.dotenv.parseExpanded(
+            text,
+            entries,
+            scratch,
+            expanded,
+            lookup,
+            .{ .dialect = .ruby },
+        ) catch |err| switch (err) {
+            error.EntriesFull => {
+                entries_capacity *= 2;
+                continue;
+            },
+            error.ScratchFull => {
+                scratch_capacity *= 2;
+                expanded_capacity *= 2;
+                continue;
+            },
+            else => return err,
+        };
+    };
+
+    // The last assignment to a key wins, as it does in direnv's environment.
+    var parsed: process.Environ.Map = .init(arena);
+    for (doc.entries) |entry| try parsed.put(entry.key, entry.value);
     var empty: process.Environ.Map = .init(arena);
-    defer empty.deinit();
     var diff: EnvDiff = try .build(arena, &empty, &parsed);
     defer diff.deinit();
-    try shell.writeExport(out, arena, .bash, &diff);
+    try shell.writeExport(out, arena, kind, &diff);
 }
 
 /// `fetchurl <url> [sri-hash]` puts the body in the content-addressed store and
@@ -1661,7 +1714,6 @@ test {
     _ = declare;
     _ = shell;
     _ = watch;
-    _ = dotenv;
     _ = scan;
 }
 

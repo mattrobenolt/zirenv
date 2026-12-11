@@ -278,3 +278,40 @@ EOF
     return 1
   fi
 }
+
+@test "dotenv parses the way direnv does" {
+  dir=$BATS_TEST_TMPDIR/dotenv
+  mkdir -p "$dir"
+  cat >"$dir/.env" <<'ENV'
+# comment
+export PLAIN=value
+SPACED = value
+SINGLE='a b # c'
+DOUBLE="line\nbreak and \"quotes\""
+EXPANDED=$PLAIN-${PLAIN}
+FALLBACK=${MISSING:-fallback}
+PWD_FILE=${PWD}/x
+ESCAPED="cost \$5"
+DUP=one
+DUP=two
+DOTTED.KEY=v
+HASH=b#c
+COMMENTED=value # trailing
+MULTI="one
+two"
+ENV
+
+  dotenv_env() {
+    local binary=$1
+    ( cd "$dir" && clean "$home" bash -c \
+      "eval \"\$('$binary' dotenv bash .env)\"; env" ) |
+      grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=|DIRENV_)=' | grep -v '^$' | sort
+  }
+
+  theirs=$(dotenv_env "$DIRENV")
+  ours=$(dotenv_env "$ZIRENV")
+  if [[ $theirs != "$ours" ]]; then
+    diff -u <(printf '%s\n' "$theirs") <(printf '%s\n' "$ours") >&2 || true
+    return 1
+  fi
+}
