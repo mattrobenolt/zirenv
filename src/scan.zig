@@ -11,6 +11,7 @@
 //! `eval` in the rc as "load everything".
 
 const std = @import("std");
+const stdx = @import("stdx");
 const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
@@ -172,12 +173,12 @@ pub fn wordSet(gpa: Allocator, text: []const u8) Allocator.Error!StringSet {
     errdefer set.deinit(gpa);
     var index: usize = 0;
     while (index < text.len) {
-        if (!isWordByte(text[index])) {
+        if (!stdx.mem.isShellNameByte(text[index])) {
             index += 1;
             continue;
         }
         const start = index;
-        while (index < text.len and (isWordByte(text[index]) or text[index] == '.')) index += 1;
+        while (index < text.len and stdx.mem.isShellNameByte(text[index])) index += 1;
         try set.put(gpa, text[start..index], {});
     }
     return set;
@@ -197,20 +198,7 @@ fn putAll(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
 /// word, so this catches `use flake` and `PATH_add bin` without matching
 /// `use_flake_extra` or a substring inside a string.
 pub fn mentions(text: []const u8, name: []const u8) bool {
-    if (name.len == 0) return false;
-    var from: usize = 0;
-    while (mem.findPos(u8, text, from, name)) |at| {
-        const before_ok = at == 0 or !isWordByte(text[at - 1]);
-        const end = at + name.len;
-        const after_ok = end == text.len or !isWordByte(text[end]);
-        if (before_ok and after_ok) return true;
-        from = at + 1;
-    }
-    return false;
-}
-
-fn isWordByte(byte: u8) bool {
-    return std.ascii.isAlphanumeric(byte) or byte == '_';
+    return stdx.mem.findWord(text, name, stdx.mem.isShellNameByte) != null;
 }
 
 pub fn mentionsAny(text: []const u8, names: []const []const u8) bool {
@@ -246,7 +234,7 @@ fn definedName(line: []const u8) ?[]const u8 {
     if (open == 0 or open + 1 >= line.len or line[open + 1] != ')') return null;
     const name = line[0..open];
     for (name) |byte| {
-        if (!isWordByte(byte)) return null;
+        if (!isFunctionNameByte(byte)) return null;
     }
     if (!std.ascii.isAlphabetic(name[0]) and name[0] != '_') return null;
     return name;
@@ -254,8 +242,14 @@ fn definedName(line: []const u8) ?[]const u8 {
 
 fn nameEnd(text: []const u8) usize {
     var index: usize = 0;
-    while (index < text.len and isWordByte(text[index])) : (index += 1) {}
+    while (index < text.len and isFunctionNameByte(text[index])) : (index += 1) {}
     return index;
+}
+
+/// A function name in a definition. Bash accepts more, but the library only
+/// defines plain names, and a dot here would make `path.file()` look like one.
+fn isFunctionNameByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_';
 }
 
 /// Anything that can reach a name the scan cannot see: dynamic code, or a
