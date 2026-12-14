@@ -54,11 +54,10 @@ let
       url = "https://baskingspot.dev/fastmem/v0.3.0.tar.gz";
       hash = "sha256-ugjPIMf9g261/r0XKngi/dliz7tGMZBnP7KTHEC1ryk=";
     };
-    "stdx-0.8.0-CcWegg_BFwAtvZW-vBnHeSfTa2OlEogQwmqobKJwRMJ4" = fetchZigGit {
+    "stdx-0.9.0-CcWegtThFwARvox8LunoU1ss7b8GUI_gb_ci1qrwTxyJ" = fetchzip {
       name = "stdx";
-      url = "https://github.com/baskingspot/stdx";
-      rev = "2047026ab0eca938219eb9005085a1d5b21f1991";
-      hash = "sha256-3jT+awGolHLoQFfXrOzt+O8au6eXl3yU9R90NoHfaWQ=";
+      url = "https://baskingspot.dev/stdx/v0.9.0.tar.gz";
+      hash = "sha256-VczvjKDTPzuxkBRaOZxy/gNRoBXANvet18fiMpefMVQ=";
     };
     "testingx-0.5.0-ib95-9FWAwAzwy03e-h52udEnWkVzuV-gCFJTp1IQ5rV" = fetchzip {
       name = "testingx";
