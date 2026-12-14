@@ -6,12 +6,13 @@
 //! the Go tool allowed stays allowed when this binary replaces it.
 
 const std = @import("std");
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const assert = std.debug.assert;
+const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Io = std.Io;
+
 const Config = @import("Config.zig");
-const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const Rc = @This();
 

@@ -5,18 +5,31 @@
 //! when the answer is yes or the directory moved.
 
 const std = @import("std");
-const stdx = @import("stdx");
 const Sha256 = std.crypto.hash.sha2.Sha256;
-const mem = std.mem;
-const Allocator = mem.Allocator;
 const Io = std.Io;
 const Writer = Io.Writer;
-const testing = std.testing;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const process = std.process;
-const Base64 = stdx.base64.standard;
+const testing = std.testing;
 const build_options = @import("build_options");
-const version = build_options.version;
 const compat_version = build_options.compat_version;
+const version = build_options.version;
+
+const cli = @import("cli");
+const stdx = @import("stdx");
+const Base64 = stdx.base64.standard;
+
+const activate = @import("activate.zig");
+const Config = @import("Config.zig");
+const declare = @import("declare.zig");
+const EnvDiff = @import("EnvDiff.zig");
+const Rc = @import("Rc.zig");
+const scan = @import("scan.zig");
+const shell = @import("shell.zig");
+const stdio = @import("stdio.zig");
+const stdlib = @import("stdlib.zig").text;
+const watch = @import("watch.zig");
 
 var timing_enabled = false;
 var timing_io: Io = undefined;
@@ -35,19 +48,6 @@ fn lap(label: []const u8) void {
     const micros = @as(f64, @floatFromInt(delta)) / 1000.0;
     stdio.err.print("timing {s:<8} {d:>7.1} us\n", .{ label, micros });
 }
-
-const cli = @import("cli");
-
-const activate = @import("activate.zig");
-const Config = @import("Config.zig");
-const declare = @import("declare.zig");
-const EnvDiff = @import("EnvDiff.zig");
-const Rc = @import("Rc.zig");
-const scan = @import("scan.zig");
-const shell = @import("shell.zig");
-const stdio = @import("stdio.zig");
-const stdlib = @import("stdlib.zig").text;
-const watch = @import("watch.zig");
 
 pub fn main(init: process.Init) !void {
     const arena = init.arena.allocator();
@@ -1726,7 +1726,7 @@ test "the usage banner names the compatibility and build versions" {
         .{version},
     );
     defer testing.allocator.free(expected);
-    try testing.expect(mem.startsWith(u8, out.written(), expected));
+    try testing.expectStringStartsWith(out.written(), expected);
     try testing.expect(mem.find(u8, out.written(), "Usage: direnv COMMAND") != null);
 }
 

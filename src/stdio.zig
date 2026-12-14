@@ -7,15 +7,15 @@
 //! still running flushes itself.
 
 const std = @import("std");
-const stdx = @import("stdx");
-const builtin = @import("builtin");
 const process = std.process;
+const builtin = @import("builtin");
 
-/// The process's stdout.
-pub const out = stdx.stdio.out;
+const stdx = @import("stdx");
 
 /// The process's stderr.
 pub const err = stdx.stdio.err;
+/// The process's stdout.
+pub const out = stdx.stdio.out;
 
 pub fn flush() void {
     stdx.stdio.flush();

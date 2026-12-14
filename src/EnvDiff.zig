@@ -8,14 +8,15 @@
 //! rc, so reverting puts the old value back.
 
 const std = @import("std");
-const stdx = @import("stdx");
 const assert = std.debug.assert;
+const Io = std.Io;
+const Reader = Io.Reader;
+const Writer = Io.Writer;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Io = std.Io;
 const process = std.process;
-const Writer = Io.Writer;
-const Reader = Io.Reader;
+
+const stdx = @import("stdx");
 
 const EnvDiff = @This();
 

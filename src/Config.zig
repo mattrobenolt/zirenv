@@ -4,16 +4,17 @@
 //! only exists to change one of them, and a missing file is not an error.
 
 const std = @import("std");
-const stdx = @import("stdx");
-const toml = @import("toml");
 const assert = std.debug.assert;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Io = std.Io;
 const process = std.process;
 const testing = std.testing;
+
+const stdx = @import("stdx");
 const Duration = stdx.time.Duration;
-const ArenaAllocator = std.heap.ArenaAllocator;
+const toml = @import("toml");
 
 const Config = @This();
 

@@ -6,7 +6,7 @@
 default:
     @just --list
 
-[doc("Unit tests. `zig build test` also runs zig fmt and ziglint. Arguments pass to the runner: `just test --filter=dotenv`")]
+[doc("Unit tests. `zig build test` also runs ziglint's formatter and linter. Arguments pass to the runner: `just test --filter=dotenv`")]
 [group("test")]
 test *ARGS:
     zig build test --summary all -- {{ ARGS }}
@@ -66,4 +66,9 @@ zon2nix:
 [group("dev")]
 ziglint *ARGS:
     ziglint {{ ARGS }}
+
+[doc("Format the tree: imports first, then zig fmt, both through ziglint")]
+[group("dev")]
+fmt:
+    ziglint fmt src build.zig build.zig.zon
 

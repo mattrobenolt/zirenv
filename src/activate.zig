@@ -7,19 +7,20 @@
 //! the log is a builtin, and the dump is `export -p` into a file.
 
 const std = @import("std");
-const stdlib_source = @import("stdlib.zig").text;
 const assert = std.debug.assert;
-const mem = std.mem;
-const Allocator = mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
-const testing = std.testing;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const process = std.process;
+const testing = std.testing;
+
 const Config = @import("Config.zig");
-const stdio = @import("stdio.zig");
 const declare = @import("declare.zig");
-const shell = @import("shell.zig");
 const scan = @import("scan.zig");
+const shell = @import("shell.zig");
+const stdio = @import("stdio.zig");
+const stdlib_source = @import("stdlib.zig").text;
 const warn = @import("warn.zig");
 
 pub const Outcome = struct {
@@ -295,7 +296,7 @@ test "a plain rc gets the bootstrap, not the stdlib" {
 test "a strict rc gets errexit before anything else" {
     const script = try scriptFor("export A=1\n", true);
     defer testing.allocator.free(script);
-    try testing.expect(mem.startsWith(u8, script, "set -euo pipefail\n"));
+    try testing.expectStringStartsWith(script, "set -euo pipefail\n");
 }
 
 test "a .env file always gets the full stdlib" {
@@ -306,13 +307,13 @@ test "a .env file always gets the full stdlib" {
     var env: process.Environ.Map = .init(arena);
     var config: Config = try testConfig(arena, testing.io, &env);
     const script = try buildScript(arena, &config, "/repo/.env", "A=1\n", &.{}, true);
-    try testing.expect(mem.endsWith(u8, script, "__main__ dotenv \"$1\"\n"));
+    try testing.expectStringEndsWith(script, "__main__ dotenv \"$1\"\n");
 }
 
 test "an rc that calls a stdlib function gets only what it reaches" {
     const script = try scriptFor("PATH_add bin\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
+    try testing.expectStringEndsWith(script, "__main__ source_env \"$1\"\n");
     try testing.expect(mem.find(u8, script, "PATH_add() {") != null);
     try testing.expect(mem.find(u8, script, "expand_path() {") != null);
     // 45.8 KB is the whole library; this rc reaches a twelfth of it.
@@ -323,7 +324,7 @@ test "an rc that calls a stdlib function gets only what it reaches" {
 test "an rc that reads another file gets the full stdlib" {
     const script = try scriptFor("source_env_if_exists .envrc.local\n", false);
     defer testing.allocator.free(script);
-    try testing.expect(mem.endsWith(u8, script, "__main__ source_env \"$1\"\n"));
+    try testing.expectStringEndsWith(script, "__main__ source_env \"$1\"\n");
 }
 
 test "an rc calling a wrapper that evals gets the full stdlib" {

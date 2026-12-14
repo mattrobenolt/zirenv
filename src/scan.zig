@@ -11,13 +11,13 @@
 //! `eval` in the rc as "load everything".
 
 const std = @import("std");
-const stdx = @import("stdx");
 const assert = std.debug.assert;
+const Writer = std.Io.Writer;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Writer = std.Io.Writer;
-
 const testing = std.testing;
+
+const stdx = @import("stdx");
 
 /// One function definition, as it appears in the file. `start..end` covers the
 /// whole definition so the caller can copy it verbatim.
@@ -188,10 +188,6 @@ pub const StringSet = std.StringHashMapUnmanaged(void);
 
 fn put(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
     out.writer.writeAll(bytes) catch return error.OutOfMemory;
-}
-
-fn putAll(out: *Writer.Allocating, bytes: []const u8) Allocator.Error!void {
-    put(out, bytes) catch return error.OutOfMemory;
 }
 
 /// True when `name` appears in `text` as a whole word. A function call is a

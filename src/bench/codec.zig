@@ -3,12 +3,12 @@
 //! baskingspot/compress; these numbers are how we know whether that was a
 //! swap or an improvement.
 
-const testingx = @import("testingx");
 const std = @import("std");
-const Io = std.Io;
-const zlib = @import("compress").zlib;
-
 const std_flate = std.compress.flate;
+const Io = std.Io;
+
+const zlib = @import("compress").zlib;
+const testingx = @import("testingx");
 
 const small_len = 1 << 10;
 const large_len = 1 << 16;

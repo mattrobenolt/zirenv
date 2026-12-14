@@ -8,18 +8,19 @@
 //! setup), the plain wait still happens and only the warning is lost.
 
 const std = @import("std");
-const process = std.process;
-const time = std.time;
-const posix = std.posix;
-const linux = std.os.linux;
 const c = std.c;
 const Io = std.Io;
+const linux = std.os.linux;
+const posix = std.posix;
+const process = std.process;
 const testing = std.testing;
-const stdio = @import("stdio.zig");
+const time = std.time;
 const builtin = @import("builtin");
 
 const stdx = @import("stdx");
 const Duration = stdx.time.Duration;
+
+const stdio = @import("stdio.zig");
 
 pub fn wait(
     io: Io,

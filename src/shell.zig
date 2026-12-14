@@ -7,13 +7,15 @@
 //! on the environment, not the tool.
 
 const std = @import("std");
-const stdx = @import("stdx");
 const assert = std.debug.assert;
-const mem = std.mem;
-const Allocator = mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Writer = Io.Writer;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+
+const stdx = @import("stdx");
+
 const EnvDiff = @import("EnvDiff.zig");
 
 pub const Kind = enum {

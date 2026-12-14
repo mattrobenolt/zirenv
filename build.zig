@@ -90,10 +90,13 @@ pub fn build(b: *std.Build) void {
         bench_step.dependOn(&run_bench.step);
     }
 
-    const fmt_check = b.addFmt(.{
-        .paths = b.pathList(&.{ "src", "build.zig", "build.zig.zon" }),
-        .check = true,
+    // ziglint's formatter is `zig fmt` plus the import block layout (Z039),
+    // so it replaces the direct formatter. The paths are explicit: the lint
+    // set is `.ziglint.zon`'s, and a `.zon` may be formatted but not linted.
+    const fmt_check = b.addSystemCommand(&.{
+        "ziglint", "fmt", "--check", "src", "build.zig", "build.zig.zon",
     });
+    fmt_check.setCwd(b.path("."));
     test_step.dependOn(&fmt_check.step);
 
     // The devshell puts ziglint on PATH; a checkout without one fails the

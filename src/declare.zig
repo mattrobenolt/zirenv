@@ -15,7 +15,6 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const process = std.process;
-
 const testing = std.testing;
 
 pub const Error = error{Malformed} || Allocator.Error;

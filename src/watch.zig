@@ -17,15 +17,17 @@
 //! re-tested on every prompt.
 
 const std = @import("std");
-const stdx = @import("stdx");
-const zlib = @import("compress").zlib;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const assert = std.debug.assert;
+const Io = std.Io;
+const Writer = Io.Writer;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Io = std.Io;
+
+const zlib = @import("compress").zlib;
+const stdx = @import("stdx");
+
 const stdio = @import("stdio.zig");
-const Writer = Io.Writer;
-const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Entry = struct {
     path: []const u8,
