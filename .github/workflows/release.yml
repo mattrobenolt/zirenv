@@ -21,7 +21,7 @@ jobs:
       - name: Install Zig
         # The org's action, which reads `minimum_zig_version` from
         # build.zig.zon and checks the Zig Software Foundation's signature.
-        uses: baskingspot/gh-actions/actions/setup-zig@a8c8fd0d7e28ac1ceffd1c0eb4dc642f09756c60 # v0.13.3
+        uses: baskingspot/gh-actions/actions/setup-zig@aaac88c6e515fef8f63e667605da5a8a2e18e9f4 # v0.14.1
       - name: Check the tap token
         # GoReleaser publishes the release and then writes the cask. Without
         # the token the archives are already on the release when it fails, so
