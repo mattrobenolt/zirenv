@@ -196,8 +196,9 @@ If `~/.local/bin` comes before the real direnv in `PATH`, anything that calls
 `direnv` gets zirenv. The hook line in your shell config still works, as do
 `direnv allow` and editor plugins that read `direnv status --json`.
 
-Run one tool per shell session. The two tools encode `DIRENV_DIFF`
-differently, so neither can unload an environment the other loaded.
+Both tools encode `DIRENV_DIFF` as direnv's gzenv: base64url(zlib(JSON)) over
+the before-and-after maps. A shell activated by one can be reverted or
+re-entered by the other.
 
 ## Version
 
@@ -212,10 +213,8 @@ version from `build.zig.zon`.
 ## What is not there
 
 - `hook` and `export` support bash, zsh, and fish, and `export json` works.
-  pwsh, tcsh, elvish, murex, vim, gha, systemd, and gzenv are absent; those
-  names fail with `UnknownShell`.
-- `DIRENV_DIFF` is a versioned base64 blob of this project's before-and-after
-  maps (`src/EnvDiff.zig`), not direnv's gzenv.
+  pwsh, tcsh, elvish, murex, vim, gha, systemd, and the `gzenv` shell target
+  are absent; those names fail with `UnknownShell`.
 - `dump` writes bash's `declare -x` block, or a flat JSON object for
   `dump json`. `apply_dump` reads only that block, not direnv's gzenv blobs or
   `export` statements.
