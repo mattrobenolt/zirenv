@@ -140,6 +140,24 @@ check_forms() {
   check_forms --version
 }
 
+@test "cli: help SHOW_PRIVATE" {
+  check_forms help SHOW_PRIVATE
+}
+
+@test "help matches direnv's command list" {
+  normalize_help() {
+    sed -E \
+      -e '1s/^direnv v.*$/BANNER/' \
+      -e 's/^(  Supported SHELL values are: \[).*(\])$/\1SHELLS\2/'
+  }
+  theirs=$( ( cd "$BATS_TEST_TMPDIR" && clean "$home" "$DIRENV" help ) | normalize_help )
+  ours=$( ( cd "$BATS_TEST_TMPDIR" && clean "$home" "$ZIRENV" help ) | normalize_help )
+  if [[ $theirs != "$ours" ]]; then
+    printf 'direnv:\n%s\nzirenv:\n%s\n' "$theirs" "$ours" >&2
+    return 1
+  fi
+}
+
 @test "warn_timeout speaks while a slow envrc runs" {
   dir=$BATS_TEST_TMPDIR/slow
   mkdir -p "$dir"

@@ -87,47 +87,226 @@ fn spelling(token: []const u8) []const u8 {
     return token;
 }
 
-/// Every command name, with hyphens turned into underscores for the lookup.
+/// The handler a command name resolves to. Aliases are in the command table,
+/// not separate enum variants.
 const Command = enum {
     allow,
     apply_dump,
-    @"apply-dump",
-    block,
+    show_dump,
     check_required,
-    @"check-required",
-    current,
-    deny,
-    disallow,
+    block,
     dotenv,
     dump,
     edit,
     exec,
     @"export",
     fetchurl,
-    grant,
     help,
     hook,
-    log,
-    permit,
     prune,
     reload,
-    revoke,
-    show_dump,
-    @"show-dump",
     status,
     stdlib,
     version,
     watch,
     watch_dir,
-    @"watch-dir",
     watch_list,
-    @"watch-list",
     watch_print,
-    @"watch-print",
+    current,
+    log,
+};
+
+const Visibility = enum { public, private };
+
+/// One row of the command registry: what help prints and what the dispatcher
+/// accepts. Order is direnv's help order so a diff of the two outputs only
+/// shows zirenv's own additions.
+const CommandSpec = struct {
+    command: Command,
+    name: []const u8,
+    args: []const u8 = "",
+    aliases: []const []const u8 = &.{},
+    description: []const u8,
+    visibility: Visibility = .public,
+};
+
+const supported_shells = "bash, fish, zsh, json, gzenv, pwsh, tcsh, elvish, " ++
+    "murex, vim, gha, systemd";
+
+const command_table = [_]CommandSpec{
+    .{
+        .command = .allow,
+        .name = "allow",
+        .args = "[PATH_TO_RC]",
+        .aliases = &.{ "permit", "grant" },
+        .description = "Grants direnv permission to load the given .envrc or .env file.",
+    },
+    .{
+        .command = .apply_dump,
+        .name = "apply_dump",
+        .args = "FILE",
+        .aliases = &.{"apply-dump"},
+        .description = "Accepts a filename containing `direnv dump` output and generates a " ++
+            "series of bash export statements to apply the given env",
+        .visibility = .private,
+    },
+    .{
+        .command = .show_dump,
+        .name = "show_dump",
+        .args = "DUMP",
+        .aliases = &.{"show-dump"},
+        .description = "Show the data inside of a dump for debugging purposes",
+        .visibility = .private,
+    },
+    .{
+        .command = .check_required,
+        .name = "check-required",
+        .args = "SHELL ENVRC_PATH PATH...",
+        .aliases = &.{"check_required"},
+        .description = "Checks if required files have been allowed",
+        .visibility = .private,
+    },
+    .{
+        .command = .block,
+        .name = "block",
+        .args = "[PATH_TO_RC]",
+        .aliases = &.{ "deny", "disallow", "revoke" },
+        .description = "Revokes the authorization of a given .envrc or .env file.",
+    },
+    .{
+        .command = .dotenv,
+        .name = "dotenv",
+        .args = "[SHELL] [PATH_TO_DOTENV]",
+        .description = "Transforms a .env file to evaluatable `export KEY=PAIR` statements",
+        .visibility = .private,
+    },
+    .{
+        .command = .dump,
+        .name = "dump",
+        .args = "[SHELL] [FILE]",
+        .description = "Used to export the inner bash state at the end of execution",
+        .visibility = .private,
+    },
+    .{
+        .command = .edit,
+        .name = "edit",
+        .args = "[PATH_TO_RC]",
+        .description = "Opens PATH_TO_RC or the current .envrc or .env into an $EDITOR " ++
+            "and allow\nthe file to be loaded afterwards.",
+    },
+    .{
+        .command = .exec,
+        .name = "exec",
+        .args = "DIR COMMAND [...ARGS]",
+        .description = "Executes a command after loading the first .envrc or .env found in DIR",
+    },
+    .{
+        .command = .@"export",
+        .name = "export",
+        .args = "SHELL",
+        .description = "Loads an .envrc or .env and prints the diff in terms of exports.\n" ++
+            "Supported SHELL values are: [" ++ supported_shells ++ "]",
+    },
+    .{
+        .command = .fetchurl,
+        .name = "fetchurl",
+        .args = "<url> [<integrity-hash>]",
+        .description = "Fetches a given URL into direnv's CAS",
+    },
+    .{
+        .command = .help,
+        .name = "help",
+        .args = "[SHOW_PRIVATE]",
+        .description = "Shows this help",
+    },
+    .{
+        .command = .hook,
+        .name = "hook",
+        .args = "SHELL",
+        .description = "Used to setup the shell hook",
+    },
+    .{
+        .command = .prune,
+        .name = "prune",
+        .description = "Removes old allowed and required files",
+    },
+    .{
+        .command = .reload,
+        .name = "reload",
+        .description = "Triggers an env reload",
+    },
+    .{
+        .command = .status,
+        .name = "status",
+        .args = "[--json]",
+        .description = "Prints some debug status information",
+    },
+    .{
+        .command = .stdlib,
+        .name = "stdlib",
+        .description = "Displays the stdlib available in the .envrc execution context",
+    },
+    .{
+        .command = .version,
+        .name = "version",
+        .args = "[VERSION_AT_LEAST]",
+        .description = "prints the version or checks that direnv is no older than " ++
+            "VERSION_AT_LEAST.",
+    },
+    .{
+        .command = .watch,
+        .name = "watch",
+        .args = "SHELL PATH...",
+        .description = "Adds a path to the list that direnv watches for changes",
+        .visibility = .private,
+    },
+    .{
+        .command = .watch_dir,
+        .name = "watch-dir",
+        .args = "SHELL DIR",
+        .aliases = &.{"watch_dir"},
+        .description = "Recursively adds a directory to the list that direnv watches for changes",
+        .visibility = .private,
+    },
+    .{
+        .command = .watch_list,
+        .name = "watch-list",
+        .args = "[SHELL]",
+        .aliases = &.{"watch_list"},
+        .description = "Pipe pairs of `mtime path` to stdin to build a list of files to watch.",
+        .visibility = .private,
+    },
+    .{
+        .command = .watch_print,
+        .name = "watch-print",
+        .args = "[--null]",
+        .aliases = &.{"watch_print"},
+        .description = "prints the watched paths",
+        .visibility = .private,
+    },
+    .{
+        .command = .current,
+        .name = "current",
+        .args = "PATH",
+        .description = "Reports whether direnv's view of a file is current (or stale)",
+        .visibility = .private,
+    },
+    .{
+        .command = .log,
+        .name = "log",
+        .args = "[--status | --error] <message>",
+        .description = "Logs a given message",
+    },
 };
 
 fn parseCommand(name: []const u8) !Command {
-    return std.meta.stringToEnum(Command, name) orelse error.UnknownCommand;
+    for (command_table) |spec| {
+        if (mem.eql(u8, name, spec.name)) return spec.command;
+        for (spec.aliases) |alias| {
+            if (mem.eql(u8, name, alias)) return spec.command;
+        }
+    }
+    return error.UnknownCommand;
 }
 
 fn run(
@@ -150,22 +329,22 @@ fn run(
         },
         .option => |opt| {
             if (opt.isSwitch("version", null)) return cmdVersion(&cursor, out);
-            if (opt.isSwitch("help", 'h')) return help(out);
+            if (opt.isSwitch("help", 'h')) return help(out, .public_only);
             return error.UnknownOption;
         },
     };
 
-    const name = command_name orelse return help(out);
+    const name = command_name orelse return help(out, .public_only);
 
     timing_enabled = env.get("ZIRENV_TIMING") != null;
     timingStart(io);
     const config: Config = try .init(arena, io, env, self_path);
     lap("config");
     return switch (try parseCommand(name)) {
-        .allow, .permit, .grant => cmdAllow(arena, io, &config, &cursor, .allow, out),
-        .block, .deny, .disallow, .revoke => cmdAllow(arena, io, &config, &cursor, .deny, out),
-        .apply_dump, .@"apply-dump" => cmdApplyDump(arena, io, env, &cursor, out),
-        .check_required, .@"check-required" => cmdCheckRequired(arena, io, &config, &cursor, out),
+        .allow => cmdAllow(arena, io, &config, &cursor, .allow, out),
+        .block => cmdAllow(arena, io, &config, &cursor, .deny, out),
+        .apply_dump => cmdApplyDump(arena, io, env, &cursor, out),
+        .check_required => cmdCheckRequired(arena, io, &config, &cursor, out),
         .current => cmdCurrent(arena, io, env, &cursor),
         .dotenv => cmdDotenv(arena, io, env, &cursor, out),
         .dump => cmdDump(arena, io, env, &cursor, out),
@@ -173,18 +352,18 @@ fn run(
         .exec => cmdExec(arena, io, env, &config, &cursor, out),
         .@"export" => cmdExport(arena, io, env, &config, &cursor, out),
         .fetchurl => cmdFetchurl(arena, io, &config, &cursor, out),
-        .help => help(out),
+        .help => cmdHelp(&cursor, out),
         .hook => cmdHook(arena, self_path, &cursor, out),
         .log => cmdLog(&config, &cursor),
         .prune => cmdPrune(arena, io, &config, out),
         .reload => cmdReload(arena, io, &config),
-        .show_dump, .@"show-dump" => cmdShowDump(arena, io, env, &cursor, out),
+        .show_dump => cmdShowDump(arena, io, env, &cursor, out),
         .status => cmdStatus(arena, io, env, &config, &cursor, out),
         .stdlib => cmdStdlib(arena, self_path, out),
         .version => cmdVersion(&cursor, out),
-        .watch, .watch_dir, .@"watch-dir" => cmdWatch(arena, io, env, &cursor, out),
-        .watch_list, .@"watch-list" => cmdWatchList(arena, io, env, &cursor, out),
-        .watch_print, .@"watch-print" => cmdWatchPrint(arena, io, env, &cursor, out),
+        .watch, .watch_dir => cmdWatch(arena, io, env, &cursor, out),
+        .watch_list => cmdWatchList(arena, io, env, &cursor, out),
+        .watch_print => cmdWatchPrint(arena, io, env, &cursor, out),
     };
 }
 
@@ -1184,6 +1363,14 @@ fn sortedLessThan(_: void, left: []const u8, right: []const u8) bool {
 /// project: nix-direnv refuses to load an rc unless the binary claims 2.21.3
 /// or newer, so the build number would break every flake. `--build` prints
 /// ours.
+/// `help [SHOW_PRIVATE]`. direnv turns on the private list whenever an
+/// argument is present, not only for the literal word, so this checks
+/// presence rather than the value.
+fn cmdHelp(cursor: *cli.Args, out: *Writer) !void {
+    const show_private = cursor.next() != null;
+    try help(out, if (show_private) .with_private else .public_only);
+}
+
 fn cmdVersion(cursor: *cli.Args, out: *Writer) !void {
     var build = false;
     var wanted: ?[]const u8 = null;
@@ -1663,45 +1850,40 @@ fn isTrue(value: []const u8) bool {
         mem.eql(u8, value, "on");
 }
 
-fn help(out: *Writer) !void {
+const HelpScope = enum { public_only, with_private };
+
+fn help(out: *Writer, scope: HelpScope) !void {
     try out.print("direnv v{s} (zirenv v{s})\n", .{ compat_version, version });
     try out.writeAll(
         \\Usage: direnv COMMAND [...ARGS]
         \\
         \\Available commands
         \\------------------
-        \\allow [PATH_TO_RC]:
-        \\  aliases: permit, grant
-        \\  Grants direnv permission to load the given .envrc or .env file.
-        \\block [PATH_TO_RC]:
-        \\  aliases: deny, disallow, revoke
-        \\  Revokes the authorization of a given .envrc or .env file.
-        \\edit [PATH_TO_RC]:
-        \\  Opens PATH_TO_RC or the current .envrc or .env into an $EDITOR and allow
-        \\  the file to be loaded afterwards.
-        \\exec DIR COMMAND [...ARGS]:
-        \\  Executes a command after loading the first .envrc or .env found in DIR
-        \\export SHELL:
-        \\  Loads an .envrc or .env and prints the diff in terms of exports.
-        \\  Supported SHELL values are: [bash, fish, zsh]
-        \\help [SHOW_PRIVATE]:
-        \\  Shows this help
-        \\hook SHELL:
-        \\  Used to setup the shell hook
-        \\prune:
-        \\  Removes old allowed and required files
-        \\reload:
-        \\  Triggers an env reload
-        \\status [--json]:
-        \\  Prints some debug status information
-        \\stdlib:
-        \\  Displays the stdlib available in the .envrc execution context
-        \\version [VERSION_AT_LEAST]:
-        \\  prints the version or checks that direnv is no older than VERSION_AT_LEAST.
-        \\log [--status | --error] <message>:
-        \\  Logs a given message
         \\
     );
+    for (command_table) |spec| {
+        if (spec.visibility == .private and scope == .public_only) continue;
+        const marker: []const u8 = if (spec.visibility == .private) "*" else "";
+        if (spec.args.len == 0) {
+            try out.print("{s}{s}:\n", .{ marker, spec.name });
+        } else {
+            try out.print("{s}{s} {s}:\n", .{ marker, spec.name, spec.args });
+        }
+        try writeAliases(out, spec.aliases);
+        var lines = mem.splitScalar(u8, spec.description, '\n');
+        while (lines.next()) |line| try out.print("  {s}\n", .{line});
+    }
+    if (scope == .with_private) try out.writeAll("* = private commands\n");
+}
+
+fn writeAliases(out: *Writer, aliases: []const []const u8) !void {
+    if (aliases.len == 0) return;
+    try out.writeAll("  aliases: ");
+    for (aliases, 0..) |alias, index| {
+        if (index != 0) try out.writeAll(", ");
+        try out.writeAll(alias);
+    }
+    try out.writeByte('\n');
 }
 
 // Referenced so the test runner collects the tests in every module, not just
@@ -1720,7 +1902,7 @@ test {
 test "the usage banner names the compatibility and build versions" {
     var out: Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try help(&out.writer);
+    try help(&out.writer, .public_only);
     const expected = try testing.allocator.print(
         "direnv v2.38.2 (zirenv v{s})\n",
         .{version},
@@ -1728,6 +1910,100 @@ test "the usage banner names the compatibility and build versions" {
     defer testing.allocator.free(expected);
     try testing.expectStringStartsWith(out.written(), expected);
     try testing.expect(mem.find(u8, out.written(), "Usage: direnv COMMAND") != null);
+}
+
+test "help hides private commands unless SHOW_PRIVATE is given" {
+    var public_out: Writer.Allocating = .init(testing.allocator);
+    defer public_out.deinit();
+    try help(&public_out.writer, .public_only);
+    const public_help = public_out.written();
+    try testing.expect(mem.find(u8, public_help, "allow [PATH_TO_RC]:") != null);
+    try testing.expect(mem.find(u8, public_help, "edit [PATH_TO_RC]:") != null);
+    try testing.expect(mem.find(u8, public_help, "status [--json]:") != null);
+    try testing.expect(mem.find(u8, public_help, "log [--status | --error] <message>:") != null);
+    const private_names = [_][]const u8{
+        "*apply_dump",
+        "*show_dump",
+        "*check-required",
+        "*dotenv",
+        "*dump",
+        "*watch",
+        "*watch-dir",
+        "*watch-list",
+        "*watch-print",
+        "*current",
+    };
+    for (private_names) |name| {
+        try testing.expect(mem.find(u8, public_help, name) == null);
+    }
+    try testing.expect(mem.find(u8, public_help, "* = private commands") == null);
+
+    var private_out: Writer.Allocating = .init(testing.allocator);
+    defer private_out.deinit();
+    var cursor: cli.Args = .fromSlice(&.{"SHOW_PRIVATE"});
+    try cmdHelp(&cursor, &private_out.writer);
+    const private_help = private_out.written();
+    try testing.expect(mem.find(u8, private_help, "allow [PATH_TO_RC]:") != null);
+    for (private_names) |name| {
+        try testing.expect(mem.find(u8, private_help, name) != null);
+    }
+    try testing.expect(mem.find(u8, private_help, "*apply_dump FILE:") != null);
+    try testing.expect(mem.find(u8, private_help, "*show_dump DUMP:") != null);
+    try testing.expect(mem.find(u8, private_help, "*current PATH:") != null);
+    try testing.expectStringEndsWith(private_help, "* = private commands\n");
+}
+
+test "help renders command aliases" {
+    var public_out: Writer.Allocating = .init(testing.allocator);
+    defer public_out.deinit();
+    try help(&public_out.writer, .public_only);
+    const public_help = public_out.written();
+    try testing.expect(mem.find(u8, public_help, "  aliases: permit, grant\n") != null);
+    try testing.expect(mem.find(u8, public_help, "  aliases: deny, disallow, revoke\n") != null);
+
+    var private_out: Writer.Allocating = .init(testing.allocator);
+    defer private_out.deinit();
+    try help(&private_out.writer, .with_private);
+    try testing.expect(mem.find(u8, private_out.written(), "  aliases: apply-dump\n") != null);
+    try testing.expect(mem.find(u8, private_out.written(), "  aliases: show-dump\n") != null);
+    try testing.expect(mem.find(u8, private_out.written(), "  aliases: check_required\n") != null);
+    try testing.expect(mem.find(u8, private_out.written(), "  aliases: watch_dir\n") != null);
+    try testing.expect(mem.find(u8, private_out.written(), "  aliases: watch_list\n") != null);
+    try testing.expect(mem.find(u8, private_out.written(), "  aliases: watch_print\n") != null);
+}
+
+test "command aliases dispatch to the same handler" {
+    try testing.expectEqual(Command.allow, try parseCommand("allow"));
+    try testing.expectEqual(Command.allow, try parseCommand("permit"));
+    try testing.expectEqual(Command.allow, try parseCommand("grant"));
+    try testing.expectEqual(Command.block, try parseCommand("deny"));
+    try testing.expectEqual(Command.block, try parseCommand("disallow"));
+    try testing.expectEqual(Command.block, try parseCommand("revoke"));
+    try testing.expectEqual(Command.apply_dump, try parseCommand("apply_dump"));
+    try testing.expectEqual(Command.apply_dump, try parseCommand("apply-dump"));
+    try testing.expectEqual(Command.show_dump, try parseCommand("show_dump"));
+    try testing.expectEqual(Command.show_dump, try parseCommand("show-dump"));
+    try testing.expectEqual(Command.check_required, try parseCommand("check-required"));
+    try testing.expectEqual(Command.check_required, try parseCommand("check_required"));
+    try testing.expectEqual(Command.watch_dir, try parseCommand("watch-dir"));
+    try testing.expectEqual(Command.watch_dir, try parseCommand("watch_dir"));
+    try testing.expectEqual(Command.watch_list, try parseCommand("watch-list"));
+    try testing.expectEqual(Command.watch_list, try parseCommand("watch_list"));
+    try testing.expectEqual(Command.watch_print, try parseCommand("watch-print"));
+    try testing.expectEqual(Command.watch_print, try parseCommand("watch_print"));
+    try testing.expectError(error.UnknownCommand, parseCommand("nope"));
+}
+
+test "help includes fetchurl and the full shell list" {
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try help(&out.writer, .public_only);
+    const rendered = out.written();
+    try testing.expect(mem.find(u8, rendered, "fetchurl <url> [<integrity-hash>]:\n") != null);
+    try testing.expect(mem.find(u8, rendered, "  Fetches a given URL into direnv's CAS\n") != null);
+    const shells = "  Supported SHELL values are: [bash, fish, zsh, json, " ++
+        "gzenv, pwsh, tcsh, elvish, murex, vim, gha, systemd]\n";
+    try testing.expect(mem.find(u8, rendered, shells) != null);
 }
 
 test "version stays machine parseable" {

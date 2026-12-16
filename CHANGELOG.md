@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `help` is rendered from the command table, and `help SHOW_PRIVATE` lists
+  private commands with direnv's `*` prefix and `* = private commands` footer.
+  The usage text includes `fetchurl` and the full shell list.
 - Shell quoting is `stdx.shell`. zirenv keeps the dialect dispatch and streams
   `export` words instead of allocating an escaped copy of every value; the
   escape tables and their shape tests are gone. The byte tests that remain

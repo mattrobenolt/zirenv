@@ -219,9 +219,6 @@ version from `build.zig.zon`.
 - `dump` writes bash's `declare -x` block, or a flat JSON object for
   `dump json`. `apply_dump` reads only that block, not direnv's gzenv blobs or
   `export` statements.
-- `help` ignores its `SHOW_PRIVATE` argument. Private commands such as
-  `apply_dump`, `show_dump`, and `watch` run if you name them, but the usage
-  text never lists them.
 - Fish's `direnv_fish_mode` is not implemented. direnv's opt-in modes move the
   export to `fish_preexec` so the prompt draws before the environment changes;
   zirenv always exports on `fish_prompt`, the default.
