@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Shell support beyond bash, zsh, and fish. `export` speaks direnv's pwsh,
+  tcsh, elvish, murex, vim, gha, and systemd formats, ported from its
+  `shell_*.go` escaping and encoders. `hook` covers pwsh, tcsh, elvish, and
+  murex while vim, gha, and systemd reject it with direnv's error messages.
+  The PowerShell hook keeps the fork-free mtime guard with in-process
+  `LastWriteTimeUtc` and `Test-Path`; tcsh, elvish, and murex lack an in-process
+  mtime comparison, so their hooks fall back to running the export each prompt.
+  The parity suite evaluates the four interactive shells and normalizes the
+  three rendered formats against direnv, and the devShell gained powershell,
+  tcsh, elvish, murex, and vim.
 - `help` is rendered from the command table, and `help SHOW_PRIVATE` lists
   private commands with direnv's `*` prefix and `* = private commands` footer.
   The usage text includes `fetchurl` and the full shell list.
@@ -14,7 +24,6 @@
   as JSON `null`. `dump` defaults to gzenv like direnv and writes bash, zsh,
   fish, or pretty JSON on request; `apply_dump` reads gzenv, direnv's shell
   dumps, and the old `declare -x` block.
-
 - Shell quoting is `stdx.shell`. zirenv keeps the dialect dispatch and streams
   `export` words instead of allocating an escaped copy of every value; the
   escape tables and their shape tests are gone. The byte tests that remain

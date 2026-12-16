@@ -94,10 +94,11 @@ check_forms() {
   local dir=$BATS_TEST_TMPDIR/proj
   mkdir -p "$dir"
   printf 'export FOO=bar\n' >"$dir/.envrc"
-  ( cd "$dir" && clean "$home" "$DIRENV" "$@" >/dev/null 2>&1 )
-  theirs=$?
-  ( cd "$dir" && clean "$home" "$ZIRENV" "$@" >/dev/null 2>&1 )
-  ours=$?
+  local theirs ours
+  theirs=0
+  ( cd "$dir" && clean "$home" "$DIRENV" "$@" >/dev/null 2>&1 ) || theirs=$?
+  ours=0
+  ( cd "$dir" && clean "$home" "$ZIRENV" "$@" >/dev/null 2>&1 ) || ours=$?
   if [[ $theirs != "$ours" ]]; then
     echo "direnv exits $theirs, zirenv exits $ours" >&2
     return 1
@@ -130,6 +131,21 @@ check_forms() {
 
 @test "cli: export -zsh" {
   check_forms export -zsh
+}
+
+@test "cli: leading-dash targets for the new shells" {
+  for shell in pwsh tcsh elvish murex vim gha systemd; do
+    check_forms export "-$shell"
+  done
+  for shell in pwsh tcsh elvish murex; do
+    check_forms hook "-$shell"
+  done
+}
+
+@test "cli: hook rejects export-only targets" {
+  for shell in vim gha systemd; do
+    check_forms hook "$shell"
+  done
 }
 
 @test "cli: version" {
@@ -490,4 +506,179 @@ ENV
     diff -u <(printf '%s\n' "$theirs") <(printf '%s\n' "$ours") >&2 || true
     return 1
   fi
+}
+
+@test "pwsh keeps the same environment direnv gives it" {
+  [[ -n $PWSH ]] || skip "pwsh is not installed"
+  dir=$BATS_TEST_TMPDIR/pwsh
+  write_shell_fixture "$dir"
+  compare_env_output pwsh \
+    "$(result_pwsh "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(result_pwsh "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "tcsh keeps the same environment direnv gives it" {
+  [[ -n $TCSH ]] || skip "tcsh is not installed"
+  dir=$BATS_TEST_TMPDIR/tcsh
+  write_shell_fixture "$dir"
+  compare_env_output tcsh \
+    "$(result_tcsh "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(result_tcsh "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "elvish keeps the same environment direnv gives it" {
+  [[ -n $ELVISH ]] || skip "elvish is not installed"
+  dir=$BATS_TEST_TMPDIR/elvish
+  write_shell_fixture "$dir"
+  compare_env_output elvish \
+    "$(result_elvish "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(result_elvish "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "murex keeps the same environment direnv gives it" {
+  [[ -n $MUREX ]] || skip "murex is not installed"
+  dir=$BATS_TEST_TMPDIR/murex
+  write_shell_fixture "$dir"
+  compare_env_output murex \
+    "$(result_murex "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(result_murex "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "vim export matches direnv's rendered assignments" {
+  dir=$BATS_TEST_TMPDIR/vim-render
+  write_shell_fixture "$dir"
+  compare_env_output vim \
+    "$(rendered_vim "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(rendered_vim "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "systemd export matches direnv's rendered environment" {
+  dir=$BATS_TEST_TMPDIR/systemd-render
+  write_shell_fixture "$dir"
+  compare_env_output systemd \
+    "$(rendered_systemd "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(rendered_systemd "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "gha export parses to the variables direnv produces" {
+  dir=$BATS_TEST_TMPDIR/gha-render
+  write_shell_fixture "$dir"
+  compare_env_output gha \
+    "$(rendered_gha "$DIRENV" "$dir" "$home" GONE=x)" \
+    "$(rendered_gha "$ZIRENV" "$dir" "$home" GONE=x)"
+}
+
+@test "the pwsh hook loads on cd, stays quiet, and notices a touch" {
+  [[ -n $PWSH ]] || skip "pwsh is not installed"
+  dir=$BATS_TEST_TMPDIR/pwsh-hook
+  write_reloading_fixture "$dir"
+  log=$BATS_TEST_TMPDIR/pwsh.log
+  mkdir -p "$BATS_TEST_TMPDIR/pwsh-bin"
+  cp "$ZIRENV" "$BATS_TEST_TMPDIR/pwsh-bin/zirenv"
+  "$BATS_TEST_TMPDIR/pwsh-bin/zirenv" hook pwsh >"$BATS_TEST_TMPDIR/hook.ps1"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' \
+    "$log" "$ZIRENV" >"$BATS_TEST_TMPDIR/pwsh-bin/zirenv"
+  chmod +x "$BATS_TEST_TMPDIR/pwsh-bin/zirenv"
+  cat >"$BATS_TEST_TMPDIR/drive.ps1" <<EOF
+. '$BATS_TEST_TMPDIR/hook.ps1'
+Set-Location '$dir'
+\$null = prompt
+Write-Output "loaded=\$env:COUNT foo=\$env:FOO"
+\$null = prompt
+Write-Output "repeat=\$env:COUNT"
+Start-Sleep -Milliseconds 50
+[System.IO.File]::SetLastWriteTimeUtc('$dir/extra.txt', [System.DateTime]::UtcNow)
+\$null = prompt
+Write-Output "touched=\$env:COUNT"
+EOF
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$PWSH" -NoProfile -NonInteractive -File "$BATS_TEST_TMPDIR/drive.ps1"
+  [ "$status" -eq 0 ]
+  [[ $output == *"loaded=1 foo=bar"* ]]
+  [[ $output == *"repeat=1"* ]]
+  [[ $output == *"touched=2"* ]]
+  # Two prompt calls with nothing changed must not start zirenv.
+  [ "$(wc -l <"$log")" -eq 2 ]
+}
+
+@test "the tcsh hook loads on cd, stays quiet, and notices a touch" {
+  [[ -n $TCSH ]] || skip "tcsh is not installed"
+  dir=$BATS_TEST_TMPDIR/tcsh-hook
+  write_reloading_fixture "$dir"
+  hook=$BATS_TEST_TMPDIR/hook.tcsh
+  "$ZIRENV" hook tcsh >"$hook"
+  cat >"$BATS_TEST_TMPDIR/drive.tcsh" <<EOF
+source '$hook'
+cd '$dir'
+eval precmd
+echo "LOAD \$COUNT \$FOO"
+eval precmd
+echo "REPEAT \$COUNT"
+sleep 0.05
+touch '$dir/extra.txt'
+eval precmd
+echo "TOUCHED \$COUNT"
+EOF
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$TCSH" -f "$BATS_TEST_TMPDIR/drive.tcsh"
+  [ "$status" -eq 0 ]
+  [[ $output == *"LOAD 1 bar"* ]]
+  [[ $output == *"REPEAT 1"* ]]
+  [[ $output == *"TOUCHED 2"* ]]
+}
+
+@test "the elvish hook loads on cd, stays quiet, and notices a touch" {
+  [[ -n $ELVISH ]] || skip "elvish is not installed"
+  dir=$BATS_TEST_TMPDIR/elvish-hook
+  write_reloading_fixture "$dir"
+  hook=$BATS_TEST_TMPDIR/hook.elv
+  "$ZIRENV" hook elvish >"$hook"
+  mkdir -p "$home/.local/share/elvish/lib"
+  printf 'var before-readline = []\n' >"$home/.local/share/elvish/lib/edit.elv"
+  cat >"$BATS_TEST_TMPDIR/drive.elv" <<EOF
+use edit
+eval (slurp < '$hook')
+cd '$dir'
+\$edit:before-readline[-1]
+echo LOAD \$E:COUNT \$E:FOO
+\$edit:before-readline[-1]
+echo REPEAT \$E:COUNT
+sleep 0.05
+touch '$dir/extra.txt'
+\$edit:before-readline[-1]
+echo TOUCHED \$E:COUNT
+EOF
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$ELVISH" "$BATS_TEST_TMPDIR/drive.elv"
+  [ "$status" -eq 0 ]
+  [[ $output == *"LOAD 1 bar"* ]]
+  [[ $output == *"REPEAT 1"* ]]
+  [[ $output == *"TOUCHED 2"* ]]
+}
+
+@test "the murex hook loads on cd, stays quiet, and notices a touch" {
+  [[ -n $MUREX ]] || skip "murex is not installed"
+  dir=$BATS_TEST_TMPDIR/murex-hook
+  write_reloading_fixture "$dir"
+  hook=$BATS_TEST_TMPDIR/hook.mx
+  drive=$BATS_TEST_TMPDIR/drive.mx
+  "$ZIRENV" hook murex >"$hook"
+  cp "$hook" "$drive"
+  cat >>"$drive" <<EOF
+cd '$dir'
+__direnv_hook
+out "LOAD \$COUNT \$FOO\n"
+__direnv_hook
+out "REPEAT \$COUNT\n"
+sleep 0.05
+touch '$dir/extra.txt'
+__direnv_hook
+out "TOUCHED \$COUNT\n"
+EOF
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$MUREX" "$drive"
+  [ "$status" -eq 0 ]
+  [[ $output == *"LOAD 1 bar"* ]]
+  [[ $output == *"REPEAT 1"* ]]
+  [[ $output == *"TOUCHED 2"* ]]
 }

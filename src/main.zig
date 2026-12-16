@@ -438,7 +438,7 @@ fn cmdExport(
             // are consumed by tools, not shell hooks, and direnv prints
             // nothing for a no-op export.
             switch (target) {
-                .shell => |kind| try writePwd(arena, io, out, config, env, kind),
+                .shell => |kind| try writePwd(io, out, config, env, kind),
                 .json, .gzenv => {},
             }
             return;
@@ -457,7 +457,7 @@ fn cmdExport(
         .json => return writeJsonExport(arena, out, &diff),
         .gzenv => return writeGzenvExport(arena, out, &diff),
         .shell => |kind| {
-            try shell.writeExport(out, arena, kind, &diff);
+            try shell.writeExport(io, out, arena, kind, &diff);
             lap("emit");
         },
     }
@@ -786,7 +786,6 @@ fn shellPwd(io: Io, config: *const Config) []const u8 {
 /// this value instead of the rc's directory, because a subdirectory of the rc
 /// still has the same rc loaded.
 fn writePwd(
-    arena: Allocator,
     io: Io,
     out: *Writer,
     config: *const Config,
@@ -795,18 +794,7 @@ fn writePwd(
 ) !void {
     const pwd = shellPwd(io, config);
     if (mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
-    switch (kind) {
-        .bash, .zsh => {
-            const escaped = try shell.escape(arena, pwd);
-            defer arena.free(escaped);
-            try out.print("export DIRENV_PWD={s};", .{escaped});
-        },
-        .fish => {
-            const escaped = try shell.fishEscape(arena, pwd);
-            defer arena.free(escaped);
-            try out.print("set -x -g 'DIRENV_PWD' {s};", .{escaped});
-        },
-    }
+    try shell.writeVariable(io, out, kind, "DIRENV_PWD", pwd);
 }
 
 /// Resolves a relative watch against the work directory and stats it, so the
@@ -1089,7 +1077,7 @@ fn cmdApplyDump(
     var dumped = try dump.parse(arena, text);
     defer dumped.deinit();
     const diff: EnvDiff = try .build(arena, env, &dumped);
-    try shell.writeExport(out, arena, .bash, &diff);
+    try shell.writeExport(io, out, arena, .bash, &diff);
 }
 
 fn cmdShowDump(
@@ -1362,7 +1350,7 @@ fn cmdDotenv(
     var empty: process.Environ.Map = .init(arena);
     var diff: EnvDiff = try .build(arena, &empty, &parsed);
     defer diff.deinit();
-    try shell.writeExport(out, arena, kind, &diff);
+    try shell.writeExport(io, out, arena, kind, &diff);
 }
 
 /// `fetchurl <url> [sri-hash]` puts the body in the content-addressed store and
@@ -1553,6 +1541,10 @@ fn componentToInt(text: []const u8) u32 {
 fn cmdHook(arena: Allocator, self_path: []const u8, cursor: *cli.Args, out: *Writer) !void {
     const target = try firstPositional(cursor) orelse "";
     const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
+    if (shell.hookUnsupportedMessage(kind)) |message| {
+        stdio.err.print("direnv: error {s}\n", .{message});
+        stdio.exit(1);
+    }
     const text = try shell.hook(arena, kind, self_path);
     try out.writeAll(text);
 }
