@@ -67,10 +67,15 @@
                 actionlint
                 bats
                 direnv
+                elvish
                 fish
                 hyperfine
                 just
+                murex
                 pinact
+                powershell
+                tcsh
+                vim
                 zsh
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.perf ];

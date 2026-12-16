@@ -256,7 +256,7 @@ fn cmdExport(
         if (!try reloadNeeded(arena, io, env)) {
             // The rc still applies; only the directory moved. Record where the
             // shell is now so the hook stops forking here.
-            if (!as_json) try writePwd(arena, io, out, config, env, kind);
+            if (!as_json) try writePwd(io, out, config, env, kind);
             return;
         }
     }
@@ -270,7 +270,7 @@ fn cmdExport(
     lap("load");
     const diff: EnvDiff = try .build(arena, env, &new_env);
     if (as_json) return writeJsonExport(arena, out, &diff);
-    try shell.writeExport(out, arena, kind, &diff);
+    try shell.writeExport(io, out, arena, kind, &diff);
     lap("emit");
 }
 
@@ -562,7 +562,6 @@ fn shellPwd(io: Io, config: *const Config) []const u8 {
 /// this value instead of the rc's directory, because a subdirectory of the rc
 /// still has the same rc loaded.
 fn writePwd(
-    arena: Allocator,
     io: Io,
     out: *Writer,
     config: *const Config,
@@ -571,18 +570,7 @@ fn writePwd(
 ) !void {
     const pwd = shellPwd(io, config);
     if (mem.eql(u8, getOr(env, "DIRENV_PWD", ""), pwd)) return;
-    switch (kind) {
-        .bash, .zsh => {
-            const escaped = try shell.escape(arena, pwd);
-            defer arena.free(escaped);
-            try out.print("export DIRENV_PWD={s};", .{escaped});
-        },
-        .fish => {
-            const escaped = try shell.fishEscape(arena, pwd);
-            defer arena.free(escaped);
-            try out.print("set -x -g 'DIRENV_PWD' {s};", .{escaped});
-        },
-    }
+    try shell.writeVariable(io, out, kind, "DIRENV_PWD", pwd);
 }
 
 /// Resolves a relative watch against the work directory and stats it, so the
@@ -776,7 +764,7 @@ fn cmdApplyDump(
         return error.DumpFailed;
     const dumped = try declare.parse(arena, text);
     const diff: EnvDiff = try .build(arena, env, &dumped);
-    try shell.writeExport(out, arena, .bash, &diff);
+    try shell.writeExport(io, out, arena, .bash, &diff);
 }
 
 fn cmdShowDump(
@@ -1049,7 +1037,7 @@ fn cmdDotenv(
     var empty: process.Environ.Map = .init(arena);
     var diff: EnvDiff = try .build(arena, &empty, &parsed);
     defer diff.deinit();
-    try shell.writeExport(out, arena, kind, &diff);
+    try shell.writeExport(io, out, arena, kind, &diff);
 }
 
 /// `fetchurl <url> [sri-hash]` puts the body in the content-addressed store and
@@ -1232,6 +1220,10 @@ fn componentToInt(text: []const u8) u32 {
 fn cmdHook(arena: Allocator, self_path: []const u8, cursor: *cli.Args, out: *Writer) !void {
     const target = try firstPositional(cursor) orelse "";
     const kind = shell.Kind.detect(target) orelse return error.UnknownShell;
+    if (shell.hookUnsupportedMessage(kind)) |message| {
+        stdio.err.print("direnv: error {s}\n", .{message});
+        stdio.exit(1);
+    }
     const text = try shell.hook(arena, kind, self_path);
     try out.writeAll(text);
 }
@@ -1683,7 +1675,8 @@ fn help(out: *Writer) !void {
         \\  Executes a command after loading the first .envrc or .env found in DIR
         \\export SHELL:
         \\  Loads an .envrc or .env and prints the diff in terms of exports.
-        \\  Supported SHELL values are: [bash, fish, zsh]
+        \\  Supported SHELL values are: [bash, fish, zsh, pwsh, tcsh, elvish,
+        \\  murex, vim, gha, systemd]
         \\help [SHOW_PRIVATE]:
         \\  Shows this help
         \\hook SHELL:
