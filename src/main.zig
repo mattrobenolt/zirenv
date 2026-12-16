@@ -650,7 +650,43 @@ fn unload(
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(arena, io, entries));
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(arena, entries));
     try new_env.put("DIRENV_STAMP", stamp);
+    writeTcshWatches(arena, io, stamp, entries) catch |err| {
+        stdio.debug("tcsh watches: {s}", .{@errorName(err)});
+    };
     return new_env;
+}
+
+/// tcsh cannot carry the newline-separated watch list through its quoting, so
+/// the tcsh hook sources an array next to the stamp file. `source` is a
+/// builtin, and a missing file makes the hook fall back to an export.
+fn writeTcshWatches(
+    arena: Allocator,
+    io: Io,
+    stamp_path: []const u8,
+    entries: []const watch.Entry,
+) !void {
+    var body: Writer.Allocating = .init(arena);
+    defer body.deinit();
+    const writer = &body.writer;
+    try writer.writeAll("set __w = (");
+    if (entries.len == 0) {
+        try writer.writeByte(' ');
+        try shell.writeTcshEscaped(writer, "+");
+    }
+    for (entries) |entry| {
+        const marked = try arena.print("{s}{s}", .{
+            if (entry.existed) "+" else "-",
+            entry.path,
+        });
+        try writer.writeByte(' ');
+        try shell.writeTcshEscaped(writer, marked);
+    }
+    try writer.writeAll(" )\n");
+
+    const path = try arena.print("{s}.tcsh", .{stamp_path});
+    const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.WatchFileFailed;
+    defer file.close(io);
+    try file.writeStreamingAll(io, body.written());
 }
 
 /// Every directory the search walked, recorded as ".envrc absent", so an rc
@@ -694,7 +730,11 @@ fn recordContext(
         try absentRcWatches(arena, config);
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(arena, io, watched));
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(arena, watched));
-    try new_env.put("DIRENV_STAMP", try watch.writeStamp(arena, io, config.cache_dir, path));
+    const stamp = try watch.writeStamp(arena, io, config.cache_dir, path);
+    try new_env.put("DIRENV_STAMP", stamp);
+    writeTcshWatches(arena, io, stamp, watched) catch |err| {
+        stdio.debug("tcsh watches: {s}", .{@errorName(err)});
+    };
 
     var stored: EnvDiff = try .build(arena, previous, new_env);
     try new_env.put("DIRENV_DIFF", try stored.serialize(arena));
@@ -916,7 +956,7 @@ fn cmdDump(
         break :blk if (configured.len > 0) configured else null;
     };
     if (file_path) |path| return writeDumpFile(arena, io, env, target, path);
-    try writeDump(arena, env, target, out);
+    try writeDump(arena, io, env, target, out);
 }
 
 fn writeDumpFile(
@@ -931,7 +971,7 @@ fn writeDumpFile(
         const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
         var buffer: [16 * 1024]u8 = undefined;
         var writer: Io.File.Writer = .init(file, io, &buffer);
-        try writeDump(arena, env, target, &writer.interface);
+        try writeDump(arena, io, env, target, &writer.interface);
         try writer.interface.flush();
         return;
     }
@@ -939,7 +979,7 @@ fn writeDumpFile(
     const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.DumpFailed;
     defer file.close(io);
     var writer: Io.File.Writer = .init(file, io, &buffer);
-    try writeDump(arena, env, target, &writer.interface);
+    try writeDump(arena, io, env, target, &writer.interface);
     try writer.interface.flush();
 }
 
@@ -953,6 +993,7 @@ fn parseFd(path: []const u8) ?Io.File.Handle {
 
 fn writeDump(
     arena: Allocator,
+    io: Io,
     env: *const process.Environ.Map,
     target: DumpTarget,
     out: *Writer,
@@ -960,7 +1001,7 @@ fn writeDump(
     switch (target) {
         .gzenv => try writeGzenvDump(arena, env, out),
         .json => try writeJsonDump(arena, env, out),
-        .shell => |kind| try writeShellDump(arena, env, kind, out),
+        .shell => |kind| try shell.writeDump(io, out, arena, kind, env),
     }
 }
 
@@ -1014,41 +1055,6 @@ fn writeJsonDump(arena: Allocator, env: *const process.Environ.Map, out: *Writer
         try out.writeByte('\n');
     }
     try out.writeAll("}\n");
-}
-
-fn writeShellDump(
-    arena: Allocator,
-    env: *const process.Environ.Map,
-    kind: shell.Kind,
-    out: *Writer,
-) !void {
-    const names = try sortedEnvNames(arena, env);
-    for (names) |key| {
-        const value = env.get(key).?;
-        switch (kind) {
-            .bash, .zsh => try out.print("export {f}={f};", .{
-                stdx.shell.word(.bash, key),
-                stdx.shell.word(.bash, value),
-            }),
-            .fish => try writeFishDumpVar(out, key, value),
-        }
-    }
-    try out.writeByte('\n');
-}
-
-fn writeFishDumpVar(out: *Writer, key: []const u8, value: []const u8) !void {
-    if (mem.eql(u8, key, "PATH")) {
-        try out.writeAll("set -x -g PATH");
-        var parts = mem.splitScalar(u8, value, ':');
-        while (parts.next()) |part|
-            try out.print(" {f}", .{stdx.shell.word(.fish, part)});
-        try out.writeByte(';');
-        return;
-    }
-    try out.print("set -x -g {f} {f};", .{
-        stdx.shell.word(.fish, key),
-        stdx.shell.word(.fish, value),
-    });
 }
 
 fn writeJsonString(out: *Writer, text: []const u8) !void {

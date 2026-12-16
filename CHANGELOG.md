@@ -7,11 +7,12 @@
   `shell_*.go` escaping and encoders. `hook` covers pwsh, tcsh, elvish, and
   murex while vim, gha, and systemd reject it with direnv's error messages.
   The PowerShell hook keeps the fork-free mtime guard with in-process
-  `LastWriteTimeUtc` and `Test-Path`; tcsh, elvish, and murex lack an in-process
-  mtime comparison, so their hooks fall back to running the export each prompt.
-  The parity suite evaluates the four interactive shells and normalizes the
-  three rendered formats against direnv, and the devShell gained powershell,
-  tcsh, elvish, murex, and vim.
+  `LastWriteTimeUtc` and `Test-Path`; tcsh uses its `-M` file inquiry and
+  sources a watch array written next to the stamp; Elvish 0.21 and murex lack
+  an in-process mtime comparison, so their hooks fall back to running the export
+  each prompt. The parity suite evaluates the four interactive shells and
+  normalizes the three rendered formats against direnv, and the devShell gained
+  powershell, tcsh, elvish, murex, and vim.
 - `help` is rendered from the command table, and `help SHOW_PRIVATE` lists
   private commands with direnv's `*` prefix and `* = private commands` footer.
   The usage text includes `fetchurl` and the full shell list.

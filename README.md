@@ -8,11 +8,12 @@ as export-only targets.
 direnv's hook starts a Go binary before every prompt to find out whether
 anything changed. zirenv answers that with shell builtins and `stat`, and runs
 the binary only when the directory moved or a watched file changed. That holds
-in bash, zsh, fish, and pwsh: fish's `test`, `string`, and `set` are builtins
-too, and PowerShell compares `LastWriteTimeUtc` in-process. tcsh, elvish, and
-murex expose no in-process mtime comparison, so their hooks run the export on
-every prompt as direnv does. An activation is that binary plus one `bash`
-child. direnv's is six processes, four of them direnv calling itself.
+in bash, zsh, fish, pwsh, and tcsh: fish's `test`, `string`, and `set` are
+builtins too, PowerShell compares `LastWriteTimeUtc` in-process, and tcsh's
+`-M` file inquiry reads mtimes with its builtin `filetest`. Elvish and murex
+expose no in-process mtime comparison, so their hooks run the export on every
+prompt as direnv does. An activation is that binary plus one `bash` child.
+direnv's is six processes, four of them direnv calling itself.
 
 These direnv commands are implemented:
 
@@ -93,14 +94,18 @@ zlib, base64url. [flake-env](https://github.com/mattrobenolt/flake-env) and
 nix-direnv read that variable. The hook reads the text form because a shell
 cannot inflate zlib with builtins.
 
-The fish and pwsh hooks carry the same guard. The PowerShell hook wraps the
-interactive `prompt` function as well as direnv's `LocationChangedAction`.
-The tcsh, elvish, and murex hooks keep direnv's registration points (`precmd`,
-`edit:before-readline`, `onPrompt`) but call `zirenv export` on every prompt:
-tcsh has no mtime file test, Elvish 0.21's `os:stat` does not expose
-timestamps, and murex has no `stat` builtin. They trade the fork for correctness
-on touched watched files. `zirenv export vim`, `gha`, and `systemd` are
-non-interactive formats; `hook` rejects them with direnv's error messages.
+The fish, pwsh, and tcsh hooks carry the same guard. The PowerShell hook wraps
+the interactive `prompt` function as well as direnv's `LocationChangedAction`.
+The tcsh hook compares `cwd` and each watched file with `-M` and the stamp
+through its `precmd` alias; because tcsh cannot carry the newline-separated watch
+list through its quoting, zirenv writes a tcsh array next to `DIRENV_STAMP`
+and the hook sources it with the builtin `source`.
+The elvish and murex hooks keep direnv's registration points
+(`edit:before-readline`, `onPrompt`) but call `zirenv export` on every prompt:
+Elvish 0.21's `os:stat` does not expose timestamps, and murex has no `stat`
+builtin. They trade the fork for correctness on touched watched files.
+`zirenv export vim`, `gha`, and `systemd` are non-interactive formats; `hook`
+rejects them with direnv's error messages.
 
 ## Activation
 
@@ -239,10 +244,10 @@ version from `build.zig.zon`.
   and `export` also supports `json`, `gzenv`, `vim`, `gha`, and `systemd`.
   `hook` rejects `gzenv`, `vim`, `gha`, and `systemd` with direnv's errors or
   `UnknownShell` for `gzenv`.
-- The fork-free prompt guard lives in bash, zsh, fish, and pwsh. The tcsh,
-  elvish, and murex hooks run `zirenv export` every prompt because those
-  shells cannot compare file mtimes with builtins; they are quiet on a fresh
-  prompt but pay one process per prompt, like direnv.
+- The fork-free prompt guard lives in bash, zsh, fish, pwsh, and tcsh. The
+  elvish and murex hooks run `zirenv export` every prompt because those shells
+  cannot compare file mtimes with builtins; they are quiet on a fresh prompt
+  but pay one process per prompt, like direnv.
 - `dump` defaults to gzenv, like direnv; `dump FORMAT` also writes `bash`,
   `zsh`, `fish`, and pretty `json`. `apply_dump` reads gzenv, direnv's shell
   dumps (`export`/`unset` for bash and zsh, `set` for fish), and zirenv's older

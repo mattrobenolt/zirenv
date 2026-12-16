@@ -99,6 +99,42 @@ pub fn writeExport(
     }
 }
 
+/// `dump SHELL`: the whole environment, not a diff. Values are always
+/// present, so no shell receives an unset.
+pub fn writeDump(
+    io: Io,
+    writer: *Writer,
+    arena: Allocator,
+    kind: Kind,
+    env: *const std.process.Environ.Map,
+) !void {
+    const names = try arena.alloc([]const u8, env.count());
+    for (env.keys(), 0..) |key, index| names[index] = key;
+    mem.sort([]const u8, names, {}, lessThan);
+    switch (kind) {
+        .elvish, .murex => return writeJsonEnv(writer, names, env),
+        else => {},
+    }
+    for (names) |key| {
+        try writeVariable(io, writer, kind, key, env.get(key));
+    }
+}
+
+fn writeJsonEnv(
+    writer: *Writer,
+    names: []const []const u8,
+    env: *const std.process.Environ.Map,
+) !void {
+    try writer.writeByte('{');
+    for (names, 0..) |key, index| {
+        if (index != 0) try writer.writeByte(',');
+        try writeGoJsonString(writer, key);
+        try writer.writeByte(':');
+        try writeGoJsonString(writer, env.get(key).?);
+    }
+    try writer.writeAll("}\n");
+}
+
 /// One assignment for any shell. `writeExport` uses this for every target
 /// except the JSON dialects; `writePwd` uses it for `DIRENV_PWD`.
 pub fn writeVariable(
@@ -254,7 +290,7 @@ fn writeTcshQuoted(writer: *Writer, byte: u8) !void {
 /// Port of direnv's tcsh escape table. The `<=` cases at the end of direnv's
 /// switch are unreachable for bytes already classified by the earlier cases;
 /// this spelling keeps the same result for every byte.
-fn writeTcshEscaped(writer: *Writer, text: []const u8) !void {
+pub fn writeTcshEscaped(writer: *Writer, text: []const u8) !void {
     if (text.len == 0) return writer.writeAll("''");
     for (text) |byte| {
         if (byte == 6) {
@@ -788,14 +824,32 @@ const pwsh_hook =
     \\
 ;
 
-// tcsh has no builtin stat or file-mtime comparison: `if` can test existence
-// and type but not -nt, and its word splitting cannot safely parse the
-// newline-separated watch list. A fork-free stale check is therefore not
-// possible, so the hook runs the binary before each prompt exactly as direnv
-// does; zirenv prints nothing on a fresh directory.
+// tcsh's `-M` file inquiry operator reads a file's mtime in-process, so the
+// stale check stays fork-free; `-M` has whole-second precision. The
+// newline-separated watch list cannot survive
+// tcsh's quoting, so zirenv writes a tcsh array next to DIRENV_STAMP and the
+// hook sources it; `source` is a builtin. The alias body uses backslash
+// continuations because tcsh aliases cannot contain literal newlines.
 const tcsh_hook =
     \\
-    \\alias precmd 'eval `__DIRENV_SELF__ export tcsh`'
+    \\alias precmd 'set __s = 0;\
+    \\if ( ! $?DIRENV_STAMP ) setenv DIRENV_STAMP "";\
+    \\if ( ! $?DIRENV_PWD ) setenv DIRENV_PWD "";\
+    \\set __t = "$DIRENV_STAMP";\
+    \\if ( "$__t" == "" ) set __s = 1;\
+    \\if ( "$cwd" != "$DIRENV_PWD" ) set __s = 1;\
+    \\if ( ! -e "$__t" ) set __s = 1;\
+    \\set __w = ( "+" );\
+    \\if ( -r "${__t}.tcsh" ) source "${__t}.tcsh";\
+    \\if ( ! -r "${__t}.tcsh" ) set __s = 1;\
+    \\foreach __e ($__w);\
+    \\  set __p = $__e:s/+//;\
+    \\  if ( "$__e" =~ -* ) set __p = $__e:s/-//;\
+    \\  if ( "$__e" =~ +* ) if ( "$__p" != "" ) if ( ! -e "$__p" ) set __s = 1;\
+    \\  if ( "$__e" =~ +* ) if ( "$__p" != "" ) if ( -M "$__p" > -M "$__t" ) set __s = 1;\
+    \\  if ( "$__e" =~ -* ) if ( "$__p" != "" ) if ( -e "$__p" ) set __s = 1;\
+    \\end;\
+    \\if ( $__s ) eval `__DIRENV_SELF__ export tcsh`'
     \\
 ;
 

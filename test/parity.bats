@@ -605,16 +605,22 @@ EOF
   [[ -n $TCSH ]] || skip "tcsh is not installed"
   dir=$BATS_TEST_TMPDIR/tcsh-hook
   write_reloading_fixture "$dir"
-  hook=$BATS_TEST_TMPDIR/hook.tcsh
-  "$ZIRENV" hook tcsh >"$hook"
+  log=$BATS_TEST_TMPDIR/tcsh.log
+  mkdir -p "$BATS_TEST_TMPDIR/tcsh-bin"
+  cp "$ZIRENV" "$BATS_TEST_TMPDIR/tcsh-bin/zirenv"
+  "$BATS_TEST_TMPDIR/tcsh-bin/zirenv" hook tcsh >"$BATS_TEST_TMPDIR/hook.tcsh"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' \
+    "$log" "$ZIRENV" >"$BATS_TEST_TMPDIR/tcsh-bin/zirenv"
+  chmod +x "$BATS_TEST_TMPDIR/tcsh-bin/zirenv"
   cat >"$BATS_TEST_TMPDIR/drive.tcsh" <<EOF
-source '$hook'
+source '$BATS_TEST_TMPDIR/hook.tcsh'
 cd '$dir'
 eval precmd
 echo "LOAD \$COUNT \$FOO"
 eval precmd
 echo "REPEAT \$COUNT"
-sleep 0.05
+# tcsh's -M inquiry has whole-second precision; wait for the next second.
+sleep 1.1
 touch '$dir/extra.txt'
 eval precmd
 echo "TOUCHED \$COUNT"
@@ -625,6 +631,8 @@ EOF
   [[ $output == *"LOAD 1 bar"* ]]
   [[ $output == *"REPEAT 1"* ]]
   [[ $output == *"TOUCHED 2"* ]]
+  # Two prompt calls with nothing changed must not start zirenv.
+  [ "$(wc -l <"$log")" -eq 2 ]
 }
 
 @test "the elvish hook loads on cd, stays quiet, and notices a touch" {
