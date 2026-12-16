@@ -77,7 +77,7 @@ fn parseLine(gpa: Allocator, line: []const u8, env: *process.Environ.Map) Error!
     const record = line[prefix.len..];
     const equals = mem.findScalar(u8, record, '=') orelse return;
     const name = record[0..equals];
-    if (name.len == 0) return error.Malformed;
+    if (!process.Environ.Map.validateKeyForPut(name)) return error.Malformed;
 
     const value = try decode(gpa, record[equals + 1 ..]);
     defer gpa.free(value);
