@@ -6,6 +6,11 @@
 //! activation. A name that is in `next` but not `prev` was added by the rc, so
 //! reverting deletes it. A name in `prev` but not `next` was removed by the
 //! rc, so reverting puts the old value back.
+//!
+//! `DIRENV_DIFF` is direnv's gzenv: base64url(zlib(JSON)), where JSON is
+//! `{"p":{...},"n":{...}}` and both maps carry values. Matching its wire
+//! format lets either binary revert an environment the other activated. The
+//! binary layout zirenv wrote before this still decodes.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -18,11 +23,14 @@ const process = std.process;
 
 const stdx = @import("stdx");
 
+const gzenv = @import("gzenv.zig");
+
 const EnvDiff = @This();
 
-/// The wire format is ours, not direnv's gzenv, but the version byte keeps a
-/// stale `DIRENV_DIFF` from parsing as a newer layout.
-const wire_version: u8 = 2;
+/// The old zirenv layout began with a version byte; direnv's gzenv begins with
+/// a zlib header, so the first byte tells the two apart. A zlib header's low
+/// nibble is always 8 (deflate), never 2.
+const legacy_version: u8 = 2;
 
 prev: process.Environ.Map,
 next: process.Environ.Map,
@@ -92,64 +100,125 @@ pub fn apply(
     return out;
 }
 
-/// Base64url without padding: the value lands in an environment variable that
-/// the shell passes around, so no `+/=` and no quoting surprises.
+/// The direnv gzenv encoding: base64url(zlib(compact JSON)). Go emits padded
+/// base64 and sorts map keys; matching both keeps the value stable and lets
+/// direnv's `gzenv.Unmarshal` read it.
 pub fn serialize(self: *const EnvDiff, gpa: Allocator) Allocator.Error![]u8 {
-    var allocating: Writer.Allocating = .init(gpa);
-    defer allocating.deinit();
-    const writer = &allocating.writer;
-
-    writer.writeByte(wire_version) catch return error.OutOfMemory;
-    writeEnv(writer, &self.prev, .with_values) catch return error.OutOfMemory;
-    writeEnv(writer, &self.next, .names_only) catch return error.OutOfMemory;
-
-    const blob = allocating.written();
-    const codec = stdx.base64.url_safe_no_pad;
-    const encoded = try gpa.alloc(u8, codec.encodedLen(blob.len));
-    _ = codec.encode(encoded, blob);
-    return encoded;
+    var json: Writer.Allocating = .init(gpa);
+    defer json.deinit();
+    writeWireJson(gpa, &json.writer, self) catch return error.OutOfMemory;
+    return gzenv.encode(gpa, json.written());
 }
 
-pub const DecodeError = error{ InvalidEncoding, UnsupportedVersion } || Allocator.Error;
+fn writeWireJson(gpa: Allocator, writer: *Writer, diff: *const EnvDiff) !void {
+    try writer.writeAll("{\"p\":");
+    try writeWireMap(gpa, writer, &diff.prev);
+    try writer.writeAll(",\"n\":");
+    try writeWireMap(gpa, writer, &diff.next);
+    try writer.writeByte('}');
+}
 
-const ReadError = Reader.Error || Allocator.Error || error{Overflow};
+fn writeWireMap(gpa: Allocator, writer: *Writer, env: *const process.Environ.Map) !void {
+    const keys = try gpa.alloc([]const u8, env.count());
+    defer gpa.free(keys);
+    for (env.keys(), 0..) |key, index| keys[index] = key;
+    mem.sort([]const u8, keys, {}, sortedLessThan);
+
+    try writer.writeByte('{');
+    for (keys, 0..) |key, index| {
+        if (index != 0) try writer.writeByte(',');
+        try stdx.json.writeString(writer, key);
+        try writer.writeByte(':');
+        try stdx.json.writeString(writer, env.get(key).?);
+    }
+    try writer.writeByte('}');
+}
+
+fn sortedLessThan(_: void, left: []const u8, right: []const u8) bool {
+    return mem.lessThan(u8, left, right);
+}
+
+pub const DecodeError = error{InvalidEncoding} || Allocator.Error;
+
+const ReadError = Reader.Error || Allocator.Error || error{ Overflow, InvalidEncoding };
 
 pub fn deserialize(gpa: Allocator, text: []const u8) DecodeError!EnvDiff {
-    const codec = stdx.base64.url_safe_no_pad;
-    const size = codec.decodedLen(text) catch return error.InvalidEncoding;
-    const blob = try gpa.alloc(u8, size);
+    const trimmed = mem.trim(u8, text, " \t\r\n");
+    const blob = (try gzenv.decodeBase64(gpa, trimmed)) orelse return error.InvalidEncoding;
     defer gpa.free(blob);
-    _ = codec.decode(blob, text) catch return error.InvalidEncoding;
+    if (blob.len > 0 and blob[0] == legacy_version)
+        return decodeLegacy(gpa, blob);
 
+    const json = try gzenv.inflate(gpa, blob);
+    defer gpa.free(json);
+    return decodeGzenvJson(gpa, json);
+}
+
+fn decodeGzenvJson(gpa: Allocator, json: []const u8) DecodeError!EnvDiff {
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, json, .{}) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return error.InvalidEncoding;
+    };
+    defer parsed.deinit();
+
+    const root = switch (parsed.value) {
+        .object => |object| object,
+        else => return error.InvalidEncoding,
+    };
+    var diff: EnvDiff = .init(gpa);
+    errdefer diff.deinit();
+    try readWireMap(&root, "p", &diff.prev);
+    try readWireMap(&root, "n", &diff.next);
+    return diff;
+}
+
+fn readWireMap(
+    root: *const std.json.ObjectMap,
+    field: []const u8,
+    out: *process.Environ.Map,
+) DecodeError!void {
+    const value = root.get(field) orelse return;
+    switch (value) {
+        .null => return,
+        .object => |object| {
+            for (object.keys(), object.values()) |key, item| {
+                if (!process.Environ.Map.validateKeyForPut(key)) return error.InvalidEncoding;
+                // Go unmarshals a JSON null into a string as the zero value.
+                const text = switch (item) {
+                    .string => |string| string,
+                    .null => "",
+                    else => return error.InvalidEncoding,
+                };
+                try out.put(key, text);
+            }
+        },
+        else => return error.InvalidEncoding,
+    }
+}
+
+fn decodeLegacy(gpa: Allocator, blob: []const u8) DecodeError!EnvDiff {
     var reader: Reader = .fixed(blob);
     const found = reader.takeByte() catch return error.InvalidEncoding;
-    if (found != wire_version) return error.UnsupportedVersion;
+    if (found != legacy_version) return error.InvalidEncoding;
 
     var diff: EnvDiff = .init(gpa);
-    diff.prev = readEnv(gpa, &reader, .with_values) catch return error.InvalidEncoding;
-    diff.next = readEnv(gpa, &reader, .names_only) catch return error.InvalidEncoding;
+    errdefer diff.deinit();
+    diff.prev = readEnv(gpa, &reader, .with_values) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidEncoding,
+    };
+    diff.next = readEnv(gpa, &reader, .names_only) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidEncoding,
+    };
     return diff;
 }
 
 const Values = enum { with_values, names_only };
 
-fn writeEnv(writer: *Writer, env: *const process.Environ.Map, values: Values) Writer.Error!void {
-    try writer.writeLeb128(env.count());
-    for (env.keys(), env.values()) |key, value| {
-        try writer.writeLeb128(key.len);
-        try writer.writeAll(key);
-        switch (values) {
-            .with_values => {
-                try writer.writeLeb128(value.len);
-                try writer.writeAll(value);
-            },
-            .names_only => try writer.writeLeb128(@as(u32, 0)),
-        }
-    }
-}
-
 fn readEnv(gpa: Allocator, reader: *Reader, values: Values) ReadError!process.Environ.Map {
     var env: process.Environ.Map = .init(gpa);
+    errdefer env.deinit();
     const count = try reader.takeLeb128(u32);
     var index: u32 = 0;
     while (index < count) : (index += 1) {
@@ -161,6 +230,7 @@ fn readEnv(gpa: Allocator, reader: *Reader, values: Values) ReadError!process.En
 fn readPair(reader: *Reader, env: *process.Environ.Map, values: Values) ReadError!void {
     const key_len: usize = @intCast(try reader.takeLeb128(u32));
     const key = try reader.take(key_len);
+    if (!process.Environ.Map.validateKeyForPut(key)) return error.InvalidEncoding;
     const value_len: usize = @intCast(try reader.takeLeb128(u32));
     switch (values) {
         .with_values => try env.put(key, try reader.take(value_len)),
@@ -300,15 +370,92 @@ test "serialize round trips" {
     }
     try testing.expectEqualStrings("1", decoded.prev.get("A").?);
     try testing.expectEqualStrings("x", decoded.prev.get("GONE").?);
-    // `next` carries names only: its values are never read.
-    try testing.expect(decoded.next.get("A") != null);
-    try testing.expect(decoded.next.get("ADDED") != null);
+    try testing.expectEqualStrings("2", decoded.next.get("A").?);
+    try testing.expectEqualStrings("y y", decoded.next.get("ADDED").?);
     try testing.expect(decoded.next.get("GONE") == null);
+}
+
+test "reads direnv's gzenv encoding" {
+    const gpa = testing.allocator;
+    // base64url(zlib(`{"p":{"A":"1","GONE":"x"},"n":{"A":"2","ADDED":"y y"}}`))
+    const text = "eJyrVipQsqpWclSyUjJU0lFy9_dzBTIrlGp1lPJgEkZACUcXF1cXILtSoVKpthYAYzcNOQ==";
+    const decoded: EnvDiff = try deserialize(gpa, text);
+    defer {
+        var owned = decoded;
+        owned.deinit();
+    }
+    try testing.expectEqualStrings("1", decoded.prev.get("A").?);
+    try testing.expectEqualStrings("x", decoded.prev.get("GONE").?);
+    try testing.expectEqualStrings("2", decoded.next.get("A").?);
+    try testing.expectEqualStrings("y y", decoded.next.get("ADDED").?);
+    try testing.expect(decoded.next.get("GONE") == null);
+}
+
+test "reads the legacy zirenv encoding" {
+    const gpa = testing.allocator;
+    // version 2, prev {A: 1}, next names {B}
+    const text = "AgEBQQExAQFCAA";
+    const decoded: EnvDiff = try deserialize(gpa, text);
+    defer {
+        var owned = decoded;
+        owned.deinit();
+    }
+    try testing.expectEqualStrings("1", decoded.prev.get("A").?);
+    try testing.expect(decoded.next.get("B") != null);
+    try testing.expectEqualStrings("", decoded.next.get("B").?);
+}
+
+test "gzenv diffs trim whitespace and accept a trailing newline" {
+    const gpa = testing.allocator;
+    const json = "{\"p\":{\"A\":\"1\"},\"n\":{\"A\":\"2\"}}";
+    const encoded = try gzenv.encode(gpa, json);
+    defer gpa.free(encoded);
+    const padded = try mem.concat(gpa, u8, &.{ "\n", encoded, " \n" });
+    defer gpa.free(padded);
+    const decoded: EnvDiff = try deserialize(gpa, padded);
+    defer {
+        var owned = decoded;
+        owned.deinit();
+    }
+    try testing.expectEqualStrings("2", decoded.next.get("A").?);
 }
 
 test "garbage does not parse" {
     const gpa = testing.allocator;
     try testing.expectError(error.InvalidEncoding, EnvDiff.deserialize(gpa, "not base64!!"));
-    // "AAAA" decodes to zero bytes, which is a version this build does not read.
-    try testing.expectError(error.UnsupportedVersion, EnvDiff.deserialize(gpa, "AAAA"));
+    // "AAAA" decodes to zero bytes; the zlib header is not valid.
+    try testing.expectError(error.InvalidEncoding, EnvDiff.deserialize(gpa, "AAAA"));
+    try testing.expectError(error.InvalidEncoding, EnvDiff.deserialize(gpa, ""));
+}
+
+test "malformed gzenv diffs are rejected safely" {
+    const gpa = testing.allocator;
+    const cases = [_][]const u8{
+        // Valid zlib, but the root is an array, not an object.
+        "[]",
+        // A map value that is not a string or null.
+        "{\"p\":{\"A\":1}}",
+        // A key the environment map cannot hold.
+        "{\"p\":{\"A=B\":\"1\"}}",
+        "{\"p\":{\"\":\"1\"}}",
+    };
+    for (cases) |json| {
+        const encoded = try gzenv.encode(gpa, json);
+        defer gpa.free(encoded);
+        try testing.expectError(error.InvalidEncoding, EnvDiff.deserialize(gpa, encoded));
+    }
+}
+
+test "a diff with no changes still encodes as gzenv" {
+    const gpa = testing.allocator;
+    var empty: EnvDiff = .init(gpa);
+    defer empty.deinit();
+    const text = try empty.serialize(gpa);
+    defer gpa.free(text);
+    const decoded: EnvDiff = try deserialize(gpa, text);
+    defer {
+        var owned = decoded;
+        owned.deinit();
+    }
+    try testing.expect(!decoded.any());
 }

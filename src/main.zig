@@ -23,7 +23,9 @@ const Base64 = stdx.base64.standard;
 const activate = @import("activate.zig");
 const Config = @import("Config.zig");
 const declare = @import("declare.zig");
+const dump = @import("dump.zig");
 const EnvDiff = @import("EnvDiff.zig");
+const gzenv = @import("gzenv.zig");
 const Rc = @import("Rc.zig");
 const scan = @import("scan.zig");
 const shell = @import("shell.zig");
@@ -418,10 +420,8 @@ fn cmdExport(
     cursor: *cli.Args,
     out: *Writer,
 ) !void {
-    const target = try firstPositional(cursor) orelse "";
-    // `export json` is not a shell, but editors and other tools read it.
-    const as_json = mem.eql(u8, target, "json");
-    const kind = shellOrJson(target) orelse return error.UnknownShell;
+    const target_name = try firstPositional(cursor) orelse "";
+    const target = exportTarget(target_name) orelse return error.UnknownShell;
     if (env.get("DIRENV_DISABLE")) |value| {
         if (isTrue(value)) return;
     }
@@ -434,8 +434,13 @@ fn cmdExport(
     if (to_load != null and loaded_path != null and mem.eql(u8, to_load.?, loaded_path.?)) {
         if (!try reloadNeeded(arena, io, env)) {
             // The rc still applies; only the directory moved. Record where the
-            // shell is now so the hook stops forking here.
-            if (!as_json) try writePwd(arena, io, out, config, env, kind);
+            // shell is now so the hook stops forking here. `json` and `gzenv`
+            // are consumed by tools, not shell hooks, and direnv prints
+            // nothing for a no-op export.
+            switch (target) {
+                .shell => |kind| try writePwd(arena, io, out, config, env, kind),
+                .json, .gzenv => {},
+            }
             return;
         }
     }
@@ -448,9 +453,14 @@ fn cmdExport(
 
     lap("load");
     const diff: EnvDiff = try .build(arena, env, &new_env);
-    if (as_json) return writeJsonExport(arena, out, &diff);
-    try shell.writeExport(out, arena, kind, &diff);
-    lap("emit");
+    switch (target) {
+        .json => return writeJsonExport(arena, out, &diff),
+        .gzenv => return writeGzenvExport(arena, out, &diff),
+        .shell => |kind| {
+            try shell.writeExport(out, arena, kind, &diff);
+            lap("emit");
+        },
+    }
 }
 
 /// A directory change inside the same project invokes the binary with nothing
@@ -529,11 +539,10 @@ fn loadRc(
     return new_env;
 }
 
-/// The diff as a JSON object, the way `direnv export json` prints it: a value
-/// for every variable to set, and `null` for every variable to unset.
-fn writeJsonExport(arena: Allocator, out: *Writer, diff: *const EnvDiff) !void {
+/// The sorted names of a diff's ShellExport map: changed and added values
+/// from `next`, plus names only in `prev` that revert unsets.
+fn exportNames(arena: Allocator, diff: *const EnvDiff) Allocator.Error![][]const u8 {
     const names = try arena.alloc([]const u8, diff.next.count() + diff.prev.count());
-    defer arena.free(names);
     var count: usize = 0;
     for (diff.next.keys()) |key| {
         names[count] = key;
@@ -546,9 +555,15 @@ fn writeJsonExport(arena: Allocator, out: *Writer, diff: *const EnvDiff) !void {
         }
     }
     mem.sort([]const u8, names[0..count], {}, sortedLessThan);
+    return names[0..count];
+}
 
+/// The diff as a JSON object, the way `direnv export json` prints it: a value
+/// for every variable to set, and `null` for every variable to unset.
+fn writeJsonExport(arena: Allocator, out: *Writer, diff: *const EnvDiff) !void {
+    const names = try exportNames(arena, diff);
     try out.writeAll("{\n");
-    for (names[0..count], 0..) |key, index| {
+    for (names, 0..) |key, index| {
         try out.writeAll("  \"");
         try writeJsonString(out, key);
         try out.writeAll("\": ");
@@ -559,10 +574,40 @@ fn writeJsonExport(arena: Allocator, out: *Writer, diff: *const EnvDiff) !void {
         } else {
             try out.writeAll("null");
         }
-        if (index + 1 != count) try out.writeByte(',');
+        if (index + 1 != names.len) try out.writeByte(',');
         try out.writeByte('\n');
     }
     try out.writeAll("}\n");
+}
+
+/// `export gzenv`: direnv's gzenv encoding of the ShellExport map, where an
+/// unset key marshals as JSON `null` and keys come out sorted.
+fn writeGzenvExport(arena: Allocator, out: *Writer, diff: *const EnvDiff) !void {
+    const names = try exportNames(arena, diff);
+    var json: Writer.Allocating = .init(arena);
+    defer json.deinit();
+    writeGzenvExportJson(&json.writer, names, diff) catch return error.OutOfMemory;
+    const encoded = try gzenv.encode(arena, json.written());
+    try out.writeAll(encoded);
+}
+
+fn writeGzenvExportJson(
+    writer: *Writer,
+    names: []const []const u8,
+    diff: *const EnvDiff,
+) !void {
+    try writer.writeByte('{');
+    for (names, 0..) |key, index| {
+        if (index != 0) try writer.writeByte(',');
+        try stdx.json.writeString(writer, key);
+        try writer.writeByte(':');
+        if (diff.next.get(key)) |value| {
+            try stdx.json.writeString(writer, value);
+        } else {
+            try writer.writeAll("null");
+        }
+    }
+    try writer.writeByte('}');
 }
 
 /// A blocked rc still records where it looked, so the prompt does not ask
@@ -849,9 +894,22 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 // dump plumbing
 // ---------------------------------------------------------------------------
 
-/// `dump [FORMAT [FILE]]` prints the environment in a form another direnv can
-/// apply. The default is the `declare -x` block bash itself prints, so
-/// `apply_dump` and `dump` need no shared binary.
+/// What `dump` renders. Empty target means direnv's default, gzenv.
+const DumpTarget = union(enum) {
+    shell: shell.Kind,
+    json,
+    gzenv,
+};
+
+fn dumpTarget(format: []const u8) ?DumpTarget {
+    if (format.len == 0 or mem.eql(u8, format, "gzenv")) return .gzenv;
+    if (mem.eql(u8, format, "json")) return .json;
+    return .{ .shell = shell.Kind.detect(format) orelse return null };
+}
+
+/// `dump [FORMAT [FILE]]` prints the environment in a form direnv can apply.
+/// The default is gzenv, matching `direnv dump`; `bash`, `zsh`, `fish`, and
+/// pretty `json` are the other targets.
 fn cmdDump(
     arena: Allocator,
     io: Io,
@@ -860,46 +918,149 @@ fn cmdDump(
     out: *Writer,
 ) !void {
     const format = try firstPositional(cursor) orelse "";
-    const json = mem.eql(u8, format, "json");
+    const target = dumpTarget(format) orelse return error.UnknownShell;
 
     const second = try firstPositional(cursor);
-    const target = if (second != null and second.?.len > 0) second.? else null;
-    if (target) |path| {
-        var file_writer_buffer: [16 * 1024]u8 = undefined;
-        const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.DumpFailed;
-        defer file.close(io);
-        var file_writer: Io.File.Writer = .init(file, io, &file_writer_buffer);
-        try writeDump(arena, env, json, &file_writer.interface);
-        try file_writer.interface.flush();
-        return;
-    }
-    try writeDump(arena, env, json, out);
+    const file_path: ?[]const u8 = if (second != null and second.?.len > 0)
+        second
+    else blk: {
+        const configured = env.get("DIRENV_DUMP_FILE_PATH") orelse "";
+        break :blk if (configured.len > 0) configured else null;
+    };
+    if (file_path) |path| return writeDumpFile(arena, io, env, target, path);
+    try writeDump(arena, env, target, out);
 }
 
-fn writeDump(arena: Allocator, env: *const process.Environ.Map, json: bool, out: *Writer) !void {
+fn writeDumpFile(
+    arena: Allocator,
+    io: Io,
+    env: *const process.Environ.Map,
+    target: DumpTarget,
+    path: []const u8,
+) !void {
+    if (parseFd(path)) |fd| {
+        // direnv_load can hand the dump an open descriptor number.
+        const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        var buffer: [16 * 1024]u8 = undefined;
+        var writer: Io.File.Writer = .init(file, io, &buffer);
+        try writeDump(arena, env, target, &writer.interface);
+        try writer.interface.flush();
+        return;
+    }
+    var buffer: [16 * 1024]u8 = undefined;
+    const file = Io.Dir.cwd().createFile(io, path, .{}) catch return error.DumpFailed;
+    defer file.close(io);
+    var writer: Io.File.Writer = .init(file, io, &buffer);
+    try writeDump(arena, env, target, &writer.interface);
+    try writer.interface.flush();
+}
+
+fn parseFd(path: []const u8) ?Io.File.Handle {
+    if (path.len == 0) return null;
+    for (path) |byte| {
+        if (!std.ascii.isDigit(byte)) return null;
+    }
+    return std.fmt.parseInt(Io.File.Handle, path, 10) catch null;
+}
+
+fn writeDump(
+    arena: Allocator,
+    env: *const process.Environ.Map,
+    target: DumpTarget,
+    out: *Writer,
+) !void {
+    switch (target) {
+        .gzenv => try writeGzenvDump(arena, env, out),
+        .json => try writeJsonDump(arena, env, out),
+        .shell => |kind| try writeShellDump(arena, env, kind, out),
+    }
+}
+
+fn sortedEnvNames(arena: Allocator, env: *const process.Environ.Map) Allocator.Error![][]const u8 {
     const names = try arena.alloc([]const u8, env.count());
-    defer arena.free(names);
     for (env.keys(), 0..) |key, index| names[index] = key;
     mem.sort([]const u8, names, {}, sortedLessThan);
+    return names;
+}
 
-    if (json) try out.writeByte('{');
+fn writeGzenvDump(arena: Allocator, env: *const process.Environ.Map, out: *Writer) !void {
+    const names = try sortedEnvNames(arena, env);
+    var json: Writer.Allocating = .init(arena);
+    defer json.deinit();
+    writeGzenvEnvJson(&json.writer, names, env) catch return error.OutOfMemory;
+    const encoded = try gzenv.encode(arena, json.written());
+    try out.writeAll(encoded);
+    try out.writeByte('\n');
+}
+
+fn writeGzenvEnvJson(
+    writer: *Writer,
+    names: []const []const u8,
+    env: *const process.Environ.Map,
+) !void {
+    try writer.writeByte('{');
     for (names, 0..) |key, index| {
+        if (index != 0) try writer.writeByte(',');
+        try stdx.json.writeString(writer, key);
+        try writer.writeByte(':');
+        try stdx.json.writeString(writer, env.get(key).?);
+    }
+    try writer.writeByte('}');
+}
+
+/// Go's `json.MarshalIndent(env, "", "  ")`, which is what `direnv dump json`
+/// writes, plus the newline `cmd_dump` adds.
+fn writeJsonDump(arena: Allocator, env: *const process.Environ.Map, out: *Writer) !void {
+    const names = try sortedEnvNames(arena, env);
+    if (names.len == 0) {
+        try out.writeAll("{}\n");
+        return;
+    }
+    try out.writeAll("{\n");
+    for (names, 0..) |key, index| {
+        try out.writeAll("  ");
+        try stdx.json.writeString(out, key);
+        try out.writeAll(": ");
+        try stdx.json.writeString(out, env.get(key).?);
+        if (index + 1 != names.len) try out.writeByte(',');
+        try out.writeByte('\n');
+    }
+    try out.writeAll("}\n");
+}
+
+fn writeShellDump(
+    arena: Allocator,
+    env: *const process.Environ.Map,
+    kind: shell.Kind,
+    out: *Writer,
+) !void {
+    const names = try sortedEnvNames(arena, env);
+    for (names) |key| {
         const value = env.get(key).?;
-        if (json) {
-            if (index != 0) try out.writeByte(',');
-            try out.writeByte('"');
-            try writeJsonString(out, key);
-            try out.writeAll("\":\"");
-            try writeJsonString(out, value);
-            try out.writeByte('"');
-        } else {
-            try out.print("declare -x {s}=", .{key});
-            try writeDeclareValue(arena, out, value);
-            try out.writeByte('\n');
+        switch (kind) {
+            .bash, .zsh => try out.print("export {f}={f};", .{
+                stdx.shell.word(.bash, key),
+                stdx.shell.word(.bash, value),
+            }),
+            .fish => try writeFishDumpVar(out, key, value),
         }
     }
-    if (json) try out.writeByte('}');
     try out.writeByte('\n');
+}
+
+fn writeFishDumpVar(out: *Writer, key: []const u8, value: []const u8) !void {
+    if (mem.eql(u8, key, "PATH")) {
+        try out.writeAll("set -x -g PATH");
+        var parts = mem.splitScalar(u8, value, ':');
+        while (parts.next()) |part|
+            try out.print(" {f}", .{stdx.shell.word(.fish, part)});
+        try out.writeByte(';');
+        return;
+    }
+    try out.print("set -x -g {f} {f};", .{
+        stdx.shell.word(.fish, key),
+        stdx.shell.word(.fish, value),
+    });
 }
 
 fn writeJsonString(out: *Writer, text: []const u8) !void {
@@ -915,34 +1076,6 @@ fn writeJsonString(out: *Writer, text: []const u8) !void {
     };
 }
 
-/// The inverse of the parser in `declare.zig`: printable values are double
-/// quoted, anything else uses the ANSI form.
-fn writeDeclareValue(arena: Allocator, out: *Writer, value: []const u8) !void {
-    var plain = true;
-    for (value) |byte| {
-        if (byte < 0x20 or byte > 0x7e or byte == '"' or byte == '\\') plain = false;
-    }
-    if (plain) {
-        try out.writeByte('"');
-        try out.writeAll(value);
-        try out.writeByte('"');
-        return;
-    }
-    try out.writeAll("$'");
-    for (value) |byte| switch (byte) {
-        '\n' => try out.writeAll("\\n"),
-        '\r' => try out.writeAll("\\r"),
-        '\t' => try out.writeAll("\\t"),
-        '\\' => try out.writeAll("\\\\"),
-        '\'' => try out.writeAll("\\'"),
-        else => if (byte < 0x20 or byte > 0x7e) {
-            try out.print("\\{o:0>3}", .{byte});
-        } else try out.writeByte(byte),
-    };
-    try out.writeByte('\'');
-    _ = arena;
-}
-
 fn cmdApplyDump(
     arena: Allocator,
     io: Io,
@@ -953,7 +1086,8 @@ fn cmdApplyDump(
     const path = try firstPositional(cursor) orelse return error.InvalidArguments;
     const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(8 << 20)) catch
         return error.DumpFailed;
-    const dumped = try declare.parse(arena, text);
+    var dumped = try dump.parse(arena, text);
+    defer dumped.deinit();
     const diff: EnvDiff = try .build(arena, env, &dumped);
     try shell.writeExport(out, arena, .bash, &diff);
 }
@@ -1837,10 +1971,17 @@ fn getOr(env: *const process.Environ.Map, key: []const u8, fallback: []const u8)
     return env.get(key) orelse fallback;
 }
 
-/// `json` is not a shell, but it is a valid export target.
-fn shellOrJson(target: []const u8) ?shell.Kind {
-    if (mem.eql(u8, target, "json")) return .bash;
-    return shell.Kind.detect(target);
+/// `json` and `gzenv` are not shells, but they are valid export targets.
+const ExportTarget = union(enum) {
+    shell: shell.Kind,
+    json,
+    gzenv,
+};
+
+fn exportTarget(target: []const u8) ?ExportTarget {
+    if (mem.eql(u8, target, "json")) return .json;
+    if (mem.eql(u8, target, "gzenv")) return .gzenv;
+    return .{ .shell = shell.Kind.detect(target) orelse return null };
 }
 
 fn isTrue(value: []const u8) bool {
@@ -1894,6 +2035,8 @@ test {
     _ = Rc;
     _ = activate;
     _ = declare;
+    _ = dump;
+    _ = gzenv;
     _ = shell;
     _ = watch;
     _ = scan;
@@ -2053,6 +2196,30 @@ test "a hash becomes a hex file name" {
     const alt = try casName(gpa, "sha256-47DEQpj8HBSa+_TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
     defer gpa.free(alt);
     try testing.expectEqualStrings(name, alt);
+}
+
+test "export gzenv encodes changed values, nulls, and sorted keys" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var diff: EnvDiff = .init(arena);
+    try diff.prev.put("GONE", "x");
+    try diff.next.put("B", "two");
+    try diff.next.put("A", "one");
+
+    var out: Writer.Allocating = .init(arena);
+    defer out.deinit();
+    try writeGzenvExport(arena, &out.writer, &diff);
+
+    const encoded = out.written();
+    try testing.expectEqual(@as(usize, 0), encoded.len % 4);
+    for (encoded) |byte| {
+        const ok = std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '_' or byte == '=';
+        try testing.expect(ok);
+    }
+    const json = try gzenv.decode(arena, encoded);
+    try testing.expectEqualStrings("{\"A\":\"one\",\"B\":\"two\",\"GONE\":null}", json);
 }
 
 test "truthy values" {

@@ -15,9 +15,9 @@ These direnv commands are implemented:
 
 - Commands you type: `hook`, `allow`, `deny`, `edit`, `exec`, `reload`,
   `prune`, `status` (with `--json`), `version`.
-- Commands shell code calls: `export` (with `json`), `stdlib`, `dotenv`,
-  `fetchurl`, `check-required`, `dump`, `show_dump`, `apply_dump`, `watch`,
-  `watch-list`, `watch-print`, `current`, `log`.
+- Commands shell code calls: `export` (with `json` and `gzenv`), `stdlib`,
+  `dotenv`, `fetchurl`, `check-required`, `dump`, `show_dump`, `apply_dump`,
+  `watch`, `watch-list`, `watch-print`, `current`, `log`.
 
 ## Numbers
 
@@ -196,8 +196,10 @@ If `~/.local/bin` comes before the real direnv in `PATH`, anything that calls
 `direnv` gets zirenv. The hook line in your shell config still works, as do
 `direnv allow` and editor plugins that read `direnv status --json`.
 
-Run one tool per shell session. The two tools encode `DIRENV_DIFF`
-differently, so neither can unload an environment the other loaded.
+Both tools encode `DIRENV_DIFF` as direnv's gzenv: base64url(zlib(JSON)) over
+the before-and-after maps, so a shell activated by one can be reverted or
+re-entered by the other. `export gzenv`, `dump`, and `apply_dump` speak the
+same format, and `apply_dump` still reads zirenv's older `declare -x` blocks.
 
 ## Version
 
@@ -211,14 +213,14 @@ version from `build.zig.zon`.
 
 ## What is not there
 
-- `hook` and `export` support bash, zsh, and fish, and `export json` works.
-  pwsh, tcsh, elvish, murex, vim, gha, systemd, and gzenv are absent; those
-  names fail with `UnknownShell`.
-- `DIRENV_DIFF` is a versioned base64 blob of this project's before-and-after
-  maps (`src/EnvDiff.zig`), not direnv's gzenv.
-- `dump` writes bash's `declare -x` block, or a flat JSON object for
-  `dump json`. `apply_dump` reads only that block, not direnv's gzenv blobs or
-  `export` statements.
+- `hook` supports bash, zsh, and fish. `export` supports those plus `json` and
+  `gzenv`; `gzenv` is direnv's compressed environment format and cannot hook.
+  pwsh, tcsh, elvish, murex, vim, gha, and systemd are absent; those names fail
+  with `UnknownShell`.
+- `dump` defaults to gzenv, like direnv; `dump FORMAT` also writes `bash`,
+  `zsh`, `fish`, and pretty `json`. `apply_dump` reads gzenv, direnv's shell
+  dumps (`export`/`unset` for bash and zsh, `set` for fish), and zirenv's older
+  `declare -x` block.
 - Fish's `direnv_fish_mode` is not implemented. direnv's opt-in modes move the
   export to `fish_preexec` so the prompt draws before the environment changes;
   zirenv always exports on `fish_prompt`, the default.

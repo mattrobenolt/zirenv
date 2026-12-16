@@ -297,6 +297,164 @@ EOF
   fi
 }
 
+@test "a zirenv-loaded shell unloads with direnv and vice versa" {
+  dir=$BATS_TEST_TMPDIR/interop
+  empty=$BATS_TEST_TMPDIR/empty
+  mkdir -p "$dir" "$empty"
+  printf 'export FOO=bar\n' >"$dir/.envrc"
+
+  cat >"$BATS_TEST_TMPDIR/unload.sh" <<'EOF'
+set -u
+eval "$("$LOAD" export bash 2>/dev/null)"
+printf 'loaded=%s\n' "$FOO"
+cd "$EMPTY"
+eval "$("$UNLOAD" export bash 2>/dev/null)"
+printf 'unloaded=%s\n' "${FOO-unset}"
+EOF
+
+  # zirenv activates; upstream direnv has to decode zirenv's DIRENV_DIFF to
+  # revert it when leaving.
+  run bash -c "cd '$dir' && env -i HOME='$home' PATH='$base_path' TERM=dumb \
+    LOAD='$ZIRENV' UNLOAD='$DIRENV' EMPTY='$empty' \
+    bash '$BATS_TEST_TMPDIR/unload.sh'"
+  [ "$status" -eq 0 ]
+  [[ $output == *"loaded=bar"* ]]
+  [[ $output == *"unloaded=unset"* ]]
+
+  # The reverse: direnv activates, zirenv decodes direnv's DIRENV_DIFF.
+  run bash -c "cd '$dir' && env -i HOME='$home' PATH='$base_path' TERM=dumb \
+    LOAD='$DIRENV' UNLOAD='$ZIRENV' EMPTY='$empty' \
+    bash '$BATS_TEST_TMPDIR/unload.sh'"
+  [ "$status" -eq 0 ]
+  [[ $output == *"loaded=bar"* ]]
+  [[ $output == *"unloaded=unset"* ]]
+}
+
+@test "DIRENV_DIFF is padded gzenv and decodes direnv's" {
+  dir=$BATS_TEST_TMPDIR/diff-format
+  mkdir -p "$dir"
+  printf 'export FOO=bar\n' >"$dir/.envrc"
+
+  cat >"$BATS_TEST_TMPDIR/direnv-diff.sh" <<'EOF'
+eval "$("$DIRENV" export bash 2>/dev/null)"
+printf '%s' "$DIRENV_DIFF"
+EOF
+  run bash -c "cd '$dir' && env -i HOME='$home' PATH='$base_path' TERM=dumb \
+    DIRENV='$DIRENV' bash '$BATS_TEST_TMPDIR/direnv-diff.sh'"
+  [ "$status" -eq 0 ]
+  diff=$output
+  run "$ZIRENV" show-dump "$diff"
+  [ "$status" -eq 0 ]
+  [[ $output == *"FOO (added)"* ]]
+
+  cat >"$BATS_TEST_TMPDIR/zirenv-diff.sh" <<'EOF'
+eval "$("$ZIRENV" export bash 2>/dev/null)"
+printf '%s' "$DIRENV_DIFF"
+EOF
+  diff=$(bash -c "cd '$dir' && env -i HOME='$home' PATH='$base_path' TERM=dumb \
+    ZIRENV='$ZIRENV' bash '$BATS_TEST_TMPDIR/zirenv-diff.sh'")
+  [[ $diff =~ ^[A-Za-z0-9_-]+=*$ ]]
+  (( ${#diff} % 4 == 0 ))
+}
+
+@test "export gzenv matches direnv" {
+  dir=$BATS_TEST_TMPDIR/gzenv-export
+  mkdir -p "$dir"
+  printf 'export FOO=bar\nunset GONE\n' >"$dir/.envrc"
+
+  ( cd "$dir" && clean "$home" GONE=old "$ZIRENV" export gzenv 2>/dev/null ) \
+    >"$BATS_TEST_TMPDIR/zirenv.gz"
+  ( cd "$dir" && clean "$home" GONE=old "$DIRENV" export gzenv 2>/dev/null ) \
+    >"$BATS_TEST_TMPDIR/direnv.gz"
+
+  local ztext
+  ztext=$(tr -d '\n' <"$BATS_TEST_TMPDIR/zirenv.gz")
+  [[ $ztext =~ ^[A-Za-z0-9_-]+=*$ ]]
+  (( ${#ztext} % 4 == 0 ))
+
+  # direnv's own decoder reads both blobs. A JSON null decodes to an empty
+  # value, the way Go's map[string]string unmarshal handles it.
+  extract() {
+    env -i HOME="$home" PATH="$base_path" TERM=dumb FOO=old GONE=old \
+      "$DIRENV" apply_dump "$1" 2>/dev/null |
+      grep -o -E 'export (FOO|GONE)=[^;]*;' | sort
+  }
+  theirs=$(extract "$BATS_TEST_TMPDIR/direnv.gz")
+  ours=$(extract "$BATS_TEST_TMPDIR/zirenv.gz")
+  if [[ $theirs != "$ours" ]]; then
+    printf 'direnv:\n%s\nzirenv:\n%s\n' "$theirs" "$ours" >&2
+    return 1
+  fi
+  [[ $theirs == *"export FOO=\$'bar';"* ]]
+  [[ $theirs == *"export GONE='';"* ]]
+}
+
+@test "dump and apply_dump speak gzenv and shell formats" {
+  dir=$BATS_TEST_TMPDIR/dumps
+  mkdir -p "$dir"
+  local expected="export DUMP_A=\$'one';export DUMP_B=\$'a b';"
+
+  ( cd "$dir" && clean "$home" DUMP_A=one DUMP_B='a b' "$ZIRENV" dump ) \
+    >"$BATS_TEST_TMPDIR/zirenv.gzenv"
+  ( cd "$dir" && clean "$home" DUMP_A=one DUMP_B='a b' "$DIRENV" dump ) \
+    >"$BATS_TEST_TMPDIR/direnv.gzenv"
+
+  # zirenv's gzenv default is readable by direnv...
+  out=$(env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$DIRENV" apply_dump "$BATS_TEST_TMPDIR/zirenv.gzenv" 2>/dev/null)
+  [[ $out == *"export DUMP_A=\$'one';"* ]]
+  [[ $out == *"export DUMP_B=\$'a b';"* ]]
+
+  # ...and zirenv reads direnv's gzenv dump.
+  out=$(env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$ZIRENV" apply_dump "$BATS_TEST_TMPDIR/direnv.gzenv")
+  [[ $out == "$expected" ]]
+
+  # zirenv writes direnv's shell dump formats; apply_dump reads each one back,
+  # from either tool.
+  for format in bash zsh fish json; do
+    ( cd "$dir" && clean "$home" DUMP_A=one DUMP_B='a b' "$ZIRENV" dump "$format" ) \
+      >"$BATS_TEST_TMPDIR/zirenv.$format"
+    ( cd "$dir" && clean "$home" DUMP_A=one DUMP_B='a b' "$DIRENV" dump "$format" 2>/dev/null ) \
+      >"$BATS_TEST_TMPDIR/direnv.$format"
+    for file in "zirenv.$format" "direnv.$format"; do
+      out=$(env -i HOME="$home" PATH="$base_path" TERM=dumb \
+        "$ZIRENV" apply_dump "$BATS_TEST_TMPDIR/$file")
+      [[ $out == "$expected" ]]
+    done
+  done
+  diff -u "$BATS_TEST_TMPDIR/direnv.json" "$BATS_TEST_TMPDIR/zirenv.json"
+
+  # The old zirenv declare -x dump still applies.
+  cat >"$BATS_TEST_TMPDIR/legacy.dump" <<'EOF'
+declare -x DUMP_A="one"
+declare -x DUMP_B="a b"
+EOF
+  out=$(env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$ZIRENV" apply_dump "$BATS_TEST_TMPDIR/legacy.dump")
+  [[ $out == *"export DUMP_A=\$'one';"* ]]
+  [[ $out == *"export DUMP_B=\$'a b';"* ]]
+
+  # FILE and DIRENV_DUMP_FILE_PATH choose where dump writes.
+  ( cd "$dir" && clean "$home" DUMP_A=one \
+    "$ZIRENV" dump gzenv "$BATS_TEST_TMPDIR/arg.dump" )
+  out=$(env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$DIRENV" apply_dump "$BATS_TEST_TMPDIR/arg.dump" 2>/dev/null)
+  [[ $out == *"export DUMP_A=\$'one';"* ]]
+
+  ( cd "$dir" && clean "$home" DUMP_A=one \
+    DIRENV_DUMP_FILE_PATH="$BATS_TEST_TMPDIR/env.dump" "$ZIRENV" dump )
+  out=$(env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$DIRENV" apply_dump "$BATS_TEST_TMPDIR/env.dump" 2>/dev/null)
+  [[ $out == *"export DUMP_A=\$'one';"* ]]
+
+  # Garbage fails without touching the shell.
+  printf 'not a dump' >"$BATS_TEST_TMPDIR/bad.dump"
+  run env -i HOME="$home" PATH="$base_path" TERM=dumb \
+    "$ZIRENV" apply_dump "$BATS_TEST_TMPDIR/bad.dump"
+  [ "$status" -ne 0 ]
+}
+
 @test "dotenv parses the way direnv does" {
   dir=$BATS_TEST_TMPDIR/dotenv
   mkdir -p "$dir"
