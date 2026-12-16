@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-- `DIRENV_DIFF` is direnv's gzenv format: base64url(zlib(JSON)) over the
-  before-and-after maps. A shell activated by zirenv can now be reverted by
-  direnv (for example, an upstream `direnv exec` inside a devshell that puts
-  its own `direnv` first on PATH), and zirenv decodes direnv's diffs. The old
-  zirenv binary layout still decodes.
-
 - Shell quoting is `stdx.shell`. zirenv keeps the dialect dispatch and streams
   `export` words instead of allocating an escaped copy of every value; the
   escape tables and their shape tests are gone. The byte tests that remain

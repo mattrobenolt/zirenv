@@ -279,35 +279,6 @@ EOF
   fi
 }
 
-@test "DIRENV_DIFF interoperates with direnv" {
-  dir=$BATS_TEST_TMPDIR/gzenv
-  mkdir -p "$dir"
-  printf 'export FOO=bar\n' >"$dir/.envrc"
-
-  # zirenv activates the shell; upstream direnv has to decode zirenv's
-  # DIRENV_DIFF before it can revert and run the command.
-  cat >"$BATS_TEST_TMPDIR/run-direnv.sh" <<EOF
-  eval "\$('$ZIRENV' export bash 2>/dev/null)"
-  exec '$DIRENV' exec . sh -c 'printf "FOO=%s" "\$FOO"'
-EOF
-  run bash -c "cd '$dir' && env -i HOME='$home' PATH='$base_path' TERM=dumb bash '$BATS_TEST_TMPDIR/run-direnv.sh'"
-  [ "$status" -eq 0 ]
-  [[ $output == *"FOO=bar"* ]]
-
-  # zirenv has to decode direnv's DIRENV_DIFF the same way.
-  cat >"$BATS_TEST_TMPDIR/run-direnv-export.sh" <<EOF
-  eval "\$('$DIRENV' export bash 2>/dev/null)"
-  printf '%s' "\$DIRENV_DIFF"
-EOF
-  diff=$(
-    cd "$dir" && env -i HOME="$home" PATH="$base_path" TERM=dumb \
-      bash "$BATS_TEST_TMPDIR/run-direnv-export.sh"
-  )
-  run "$ZIRENV" show-dump "$diff"
-  [ "$status" -eq 0 ]
-  [[ $output == *"FOO (added)"* ]]
-}
-
 @test "dotenv parses the way direnv does" {
   dir=$BATS_TEST_TMPDIR/dotenv
   mkdir -p "$dir"
