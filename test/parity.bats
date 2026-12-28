@@ -280,6 +280,27 @@ EOF
   [[ $(find "$base" -type f | wc -l) -eq 1 ]]
 }
 
+@test "allow through a symlink names the same entry as direnv" {
+  real=$BATS_TEST_TMPDIR/symlink-real
+  link=$BATS_TEST_TMPDIR/symlink-link
+  mkdir -p "$real"
+  ln -s "$real" "$link"
+  printf 'export SYMLINKED=1\n' >"$real/.envrc"
+
+  direnv_home=$BATS_TEST_TMPDIR/symlink-direnv-home
+  zirenv_home=$BATS_TEST_TMPDIR/symlink-zirenv-home
+  new_home "$direnv_home"
+  new_home "$zirenv_home"
+
+  (cd "$link" && clean "$direnv_home" "$DIRENV" allow "$link/.envrc") >/dev/null 2>&1
+  (cd "$link" && clean "$zirenv_home" "$ZIRENV" allow "$link/.envrc") >/dev/null 2>&1
+
+  theirs=$(ls "$direnv_home/.local/share/direnv/allow")
+  ours=$(ls "$zirenv_home/.local/share/direnv/allow")
+  [ -n "$theirs" ]
+  [ "$theirs" = "$ours" ]
+}
+
 @test "status --json matches direnv's bytes" {
   dir=$BATS_TEST_TMPDIR/status
   mkdir -p "$dir"

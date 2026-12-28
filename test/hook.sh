@@ -12,7 +12,13 @@ zirenv=${1:-$here/zig-out/fast/bin/zirenv}
 [[ -x $zirenv ]] || { echo "no zirenv at $zirenv" >&2; exit 2; }
 
 root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+# A symlinked spelling of the same tree. zirenv sees the physical path from
+# getcwd, so an allow through this link has to resolve to the same rc as the
+# hook does; macOS gets the same test from /var being a link to /private/var.
+link=$(mktemp -d)
+rmdir "$link"
+ln -s "$root" "$link"
+trap 'rm -rf "$root" "$link"' EXIT
 mkdir -p "$root/proj/sub" "$root/home" "$root/cfg" "$root/gated" "$root/noallow"
 printf '[whitelist]\nprefix = ["/"]\n' >"$root/cfg/direnv.toml"
 printf '[global]\n' >"$root/noallow/direnv.toml"
@@ -25,6 +31,7 @@ set -u
 Z=$1
 root=$2
 name=$3
+link=$4
 fails=0
 
 check() { # <label> <expected exit> <command...>
@@ -77,21 +84,22 @@ check "after a watched file is deleted" 0 __direnv_stale
 
 # Editing an rc blocks it until it is approved. The approval is a file, and
 # creating it has to make the prompt stale with no process, the way direnv's
-# own watch list covers its allow file.
-gated allow "$root/gated/.envrc"
-cd "$root/gated" || exit 1
+# own watch list covers its allow file. Everything here goes through the
+# symlinked path, while the hook reaches the rc through getcwd.
+gated allow "$link/gated/.envrc"
+cd "$link/gated" || exit 1
 activate_gated() {
   eval "$(gated export "$name" 2>/dev/null)"
 }
 activate_gated
 check "gated, allowed" 1 __direnv_stale
 sleep 0.02
-printf 'export GATED=2\n' >"$root/gated/.envrc"
+printf 'export GATED=2\n' >"$link/gated/.envrc"
 check "after editing the rc" 0 __direnv_stale
 activate_gated
 check "blocked rc stays quiet" 1 __direnv_stale
 sleep 0.02
-gated allow "$root/gated/.envrc"
+gated allow "$link/gated/.envrc"
 check "after allow" 0 __direnv_stale
 exit "$fails"
 SCRIPT
@@ -102,6 +110,6 @@ for sh in bash zsh; do
     echo "skip $sh: not installed"
     continue
   fi
-  "$sh" "$root/run" "$zirenv" "$root" "$sh" || status=1
+  "$sh" "$root/run" "$zirenv" "$root" "$sh" "$link" || status=1
 done
 exit "$status"

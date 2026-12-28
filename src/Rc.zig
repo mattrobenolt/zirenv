@@ -11,6 +11,8 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const process = std.process;
+const testing = std.testing;
 
 const Config = @import("Config.zig");
 
@@ -29,23 +31,31 @@ config: *const Config,
 /// Walks up from the working directory looking for `.envrc`, and `.env` when
 /// the config asks for dotenv loading.
 pub fn find(arena: Allocator, io: Io, config: *const Config) !?Rc {
-    const found = try findPath(arena, io, config) orelse return null;
+    const found = try findUp(arena, io, config.work_dir, rcNames(config)) orelse return null;
     const rc = try fromPath(arena, io, config, found);
     return rc;
 }
 
 /// The path alone, without hashing the file. The export path asks this
-/// question before it knows whether it needs to read the rc at all.
+/// question before it knows whether it needs to read the rc at all. It is
+/// canonicalized like `fromPath`, because that is the path `DIRENV_FILE`
+/// recorded and the two have to compare equal.
 pub fn findPath(arena: Allocator, io: Io, config: *const Config) !?[]const u8 {
-    const names: []const []const u8 = if (config.load_dotenv)
-        &.{ ".envrc", ".env" }
-    else
-        &.{".envrc"};
-    return findUp(arena, io, config.work_dir, names);
+    const found = try findUp(arena, io, config.work_dir, rcNames(config)) orelse return null;
+    const canonical = try canonicalPath(arena, io, found);
+    return canonical;
+}
+
+fn rcNames(config: *const Config) []const []const u8 {
+    return if (config.load_dotenv) &.{ ".envrc", ".env" } else &.{".envrc"};
 }
 
 pub fn fromPath(arena: Allocator, io: Io, config: *const Config, path: []const u8) !Rc {
-    const absolute = try absolutePath(arena, path);
+    // direnv resolves symlinks before hashing, so `allow /var/.../.envrc` on
+    // macOS (where /var links to /private/var) and the hook's `getcwd` path
+    // name the same allow file. Keep the canonical path everywhere the rc is
+    // recorded or hashed.
+    const absolute = try canonicalPath(arena, io, path);
     const contents = try Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(1 << 20));
 
     var hasher: Sha256 = .init(.{});
@@ -165,6 +175,15 @@ fn findUp(
     }
 }
 
+/// Resolves symlinks and returns an absolute path, the way direnv's `RCFromPath`
+/// does before naming an allow entry.
+fn canonicalPath(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
+    return Io.Dir.cwd().realPathFileAlloc(io, path, arena);
+}
+
+/// An absolute path with symlinks left alone. `contentsHash` names required
+/// files in `allowed-required`, and direnv hashes the joined path under the
+/// canonical rc directory without resolving a symlinked required file.
 fn absolutePath(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
     if (Io.Dir.path.isAbsolute(path)) return arena.dupe(u8, path);
     return Io.Dir.path.join(arena, &.{ Io.Dir.path.dirname(path) orelse ".", path });
@@ -184,4 +203,35 @@ fn writeFile(io: Io, path: []const u8, body: []const u8) !void {
     const file = try Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);
     try file.writeStreamingAll(io, body);
+}
+
+test "fromPath resolves symlinks before naming the allow entry" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "real");
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = "real/.envrc",
+        .data = "export SYMLINKED=1\n",
+    });
+    try tmp.dir.symLink(testing.io, "real", "link", .{ .is_directory = true });
+
+    const base = try arena.print(".zig-cache/tmp/{s}", .{tmp.sub_path[0..]});
+    var env: process.Environ.Map = .init(arena);
+    defer env.deinit();
+    try env.put("HOME", try Io.Dir.path.join(arena, &.{ base, "home" }));
+    try env.put("DIRENV_CONFIG", try Io.Dir.path.join(arena, &.{ base, "cfg" }));
+    const config: Config = try .init(arena, testing.io, &env, "/bin/direnv");
+
+    const real = try arena.print("{s}/real/.envrc", .{base});
+    const via_link = try arena.print("{s}/link/.envrc", .{base});
+    const direct = try fromPath(arena, testing.io, &config, real);
+    const linked = try fromPath(arena, testing.io, &config, via_link);
+    try testing.expectEqualStrings(direct.path, linked.path);
+    try testing.expectEqualStrings(direct.allow_path, linked.allow_path);
+    try testing.expectEqualStrings(direct.deny_path, linked.deny_path);
+    try testing.expectStringEndsWith(linked.path, "/real/.envrc");
 }
