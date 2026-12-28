@@ -241,7 +241,7 @@ fn readPair(reader: *Reader, env: *process.Environ.Map, values: Values) ReadErro
 /// `DIRENV_CONFIG`, `DIRENV_BASH`, and `DIRENV_IN_ENVRC` describe this process.
 /// The rest change on their own, and rewriting them would make every export a
 /// diff.
-const ignored_table = std.StaticStringMap(void).initComptime(.{
+const ignored_table: std.StaticStringMap(void) = .initComptime(.{
     .{ "DIRENV_CONFIG", {} },
     .{ "DIRENV_BASH", {} },
     .{ "DIRENV_IN_ENVRC", {} },
