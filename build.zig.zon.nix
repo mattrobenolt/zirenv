@@ -54,10 +54,10 @@ let
       url = "https://baskingspot.dev/fastmem/v0.3.0.tar.gz";
       hash = "sha256-ugjPIMf9g261/r0XKngi/dliz7tGMZBnP7KTHEC1ryk=";
     };
-    "stdx-0.9.0-CcWegtThFwARvox8LunoU1ss7b8GUI_gb_ci1qrwTxyJ" = fetchzip {
+    "stdx-0.11.0-CcWegjHbGAAN1ghNnJlXKWPI3Hv_2E1Tk9AUE9uJIuUR" = fetchzip {
       name = "stdx";
-      url = "https://baskingspot.dev/stdx/v0.9.0.tar.gz";
-      hash = "sha256-VczvjKDTPzuxkBRaOZxy/gNRoBXANvet18fiMpefMVQ=";
+      url = "https://baskingspot.dev/stdx/v0.11.0.tar.gz";
+      hash = "sha256-kzJx3iqQ7vEukvgpoTD2Mh3DS5nt4B9ReXWpoceQ4W8=";
     };
     "testingx-0.5.0-ib95-9FWAwAzwy03e-h52udEnWkVzuV-gCFJTp1IQ5rV" = fetchzip {
       name = "testingx";
@@ -68,6 +68,11 @@ let
       name = "testingx";
       url = "https://baskingspot.dev/testingx/v0.6.0.tar.gz";
       hash = "sha256-0X34RSA8DEtTXV9i8eSQURvzaIl0jj4xy/dPPHRY0lo=";
+    };
+    "testingx-0.7.0-ib95-4v2AwAmagq2tdbOY0n26AVoHg3I8o-B04Dgstum" = fetchzip {
+      name = "testingx";
+      url = "https://baskingspot.dev/testingx/v0.7.0.tar.gz";
+      hash = "sha256-ET8scRnrsuiBWqgRSNXRt2CQP80Afq/D4fMNluHnrrc=";
     };
     "toml-0.3.0-rf4yky5yAQBseE4Qd5yNOoCKQkiwKe2VE2NUrJyFs7fL" = fetchzip {
       name = "toml";
