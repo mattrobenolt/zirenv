@@ -521,9 +521,9 @@ fn loadRc(
                 rc.path,
                 Io.Dir.path.basename(config.self_path),
             });
-            return blockedContext(arena, io, config, rc.path, previous);
+            return blockedContext(arena, io, config, &rc, previous);
         },
-        .denied => return blockedContext(arena, io, config, rc.path, previous),
+        .denied => return blockedContext(arena, io, config, &rc, previous),
     }
 
     const outcome = try activate.run(arena, io, config, rc.path, rc.contents, previous);
@@ -535,7 +535,7 @@ fn loadRc(
     }
     if (outcome.failed) stdio.err.print("direnv: error loading {s}\n", .{rc.path});
 
-    try recordContext(arena, io, config, &new_env, rc.path, previous);
+    try recordContext(arena, io, config, &new_env, &rc, previous);
     return new_env;
 }
 
@@ -616,11 +616,11 @@ fn blockedContext(
     arena: Allocator,
     io: Io,
     config: *const Config,
-    path: []const u8,
+    rc: *const Rc,
     previous: *const process.Environ.Map,
 ) !process.Environ.Map {
     var new_env = try previous.clone(arena);
-    try recordContext(arena, io, config, &new_env, path, previous);
+    try recordContext(arena, io, config, &new_env, rc, previous);
     return new_env;
 }
 
@@ -719,14 +719,15 @@ fn recordContext(
     io: Io,
     config: *const Config,
     new_env: *process.Environ.Map,
-    path: []const u8,
+    rc: *const Rc,
     previous: *const process.Environ.Map,
 ) !void {
+    const path = rc.path;
     const dir = Io.Dir.path.dirname(path) orelse "/";
     try new_env.put("DIRENV_DIR", try arena.print("-{s}", .{dir}));
     try new_env.put("DIRENV_FILE", path);
     try new_env.put("DIRENV_PWD", shellPwd(io, config));
-    const watched = normaliseWatches(arena, io, config, new_env, dir) catch
+    const watched = normaliseWatches(arena, io, config, new_env, rc) catch
         try absentRcWatches(arena, config);
     try new_env.put("DIRENV_WATCHES", try watch.renderBlob(arena, io, watched));
     try new_env.put("DIRENV_WATCHES_TEXT", try watch.renderText(arena, watched));
@@ -748,8 +749,9 @@ fn normaliseWatches(
     io: Io,
     config: *const Config,
     new_env: *process.Environ.Map,
-    rc_dir: []const u8,
+    rc: *const Rc,
 ) ![]watch.Entry {
+    const rc_dir = Io.Dir.path.dirname(rc.path) orelse "/";
     var entries: std.ArrayList(watch.Entry) = .empty;
     const inherited = try watch.parseInherited(
         arena,
@@ -770,14 +772,25 @@ fn normaliseWatches(
     );
     try appendResolved(arena, io, rc_dir, &entries, text);
 
-    // The rc itself is always watched, so editing it reloads.
-    if (!hasPath(entries.items, new_env.get("DIRENV_FILE") orelse "")) {
-        if (new_env.get("DIRENV_FILE")) |rc_path| {
-            try entries.append(arena, .{ .path = rc_path, .existed = true });
-        }
-    }
+    // The rc itself is always watched, so editing it reloads. The allow and
+    // deny files are watched too: an edited rc is blocked until it is
+    // approved, and the approval is a file. Without this, `direnv allow`
+    // creates a file no watch mentions and the prompt never reloads.
+    try appendFileWatch(arena, io, &entries, rc.path);
+    try appendFileWatch(arena, io, &entries, rc.allow_path);
+    try appendFileWatch(arena, io, &entries, rc.deny_path);
     try appendAncestorWatches(arena, io, config, &entries, rc_dir);
     return entries.toOwnedSlice(arena);
+}
+
+fn appendFileWatch(
+    arena: Allocator,
+    io: Io,
+    entries: *std.ArrayList(watch.Entry),
+    path: []const u8,
+) Allocator.Error!void {
+    if (path.len == 0 or hasPath(entries.items, path)) return;
+    try entries.append(arena, .{ .path = path, .existed = exists(io, path) });
 }
 
 /// Records `<dir>/.envrc` (and `.env` when dotenv is on) for every directory

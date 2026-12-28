@@ -462,8 +462,17 @@ watch_file() {
   # exits. DIRENV_WATCHES stays in direnv's compressed format so libraries
   # such as flake-env and nix-direnv can decode it. A process per watched file
   # is what made the old activation expensive.
+  #
+  # A relative path is resolved here, against the directory the call runs in,
+  # the way direnv's `direnv watch` resolves it. Resolving later against the
+  # top-level rc's directory watches the wrong file when a sourced rc calls
+  # watch_file from another directory (`source_env ../shared/.envrc`).
   local __direnv_file
   for __direnv_file in "$@"; do
+    case $__direnv_file in
+      /*) ;;
+      *) __direnv_file="$PWD/$__direnv_file" ;;
+    esac
     export DIRENV_WATCHES_TEXT="${DIRENV_WATCHES_TEXT:-}${DIRENV_WATCHES_TEXT:+$'\n'}$__direnv_file"
   done
 }

@@ -13,8 +13,10 @@ zirenv=${1:-$here/zig-out/fast/bin/zirenv}
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/proj/sub" "$root/home" "$root/cfg"
+mkdir -p "$root/proj/sub" "$root/home" "$root/cfg" "$root/gated" "$root/noallow"
 printf '[whitelist]\nprefix = ["/"]\n' >"$root/cfg/direnv.toml"
+printf '[global]\n' >"$root/noallow/direnv.toml"
+printf 'export GATED=1\n' >"$root/gated/.envrc"
 printf 'watch_file extra.txt\nexport FOO=bar\n' >"$root/proj/.envrc"
 touch "$root/proj/extra.txt"
 
@@ -45,6 +47,11 @@ activate() {
     "$Z" export "$name" 2>/dev/null)"
 }
 
+# The gated fixture has no whitelist, so its rc loads only after `allow`.
+gated() {
+  env -i HOME="$root/home" PATH="$PATH" TERM=dumb DIRENV_CONFIG="$root/noallow" "$Z" "$@"
+}
+
 eval "$("$Z" hook "$name")"
 cd "$root/proj" || exit 1
 activate
@@ -67,6 +74,25 @@ rm .envrc
 activate
 rm "$root/proj/extra.txt"
 check "after a watched file is deleted" 0 __direnv_stale
+
+# Editing an rc blocks it until it is approved. The approval is a file, and
+# creating it has to make the prompt stale with no process, the way direnv's
+# own watch list covers its allow file.
+gated allow "$root/gated/.envrc"
+cd "$root/gated" || exit 1
+activate_gated() {
+  eval "$(gated export "$name" 2>/dev/null)"
+}
+activate_gated
+check "gated, allowed" 1 __direnv_stale
+sleep 0.02
+printf 'export GATED=2\n' >"$root/gated/.envrc"
+check "after editing the rc" 0 __direnv_stale
+activate_gated
+check "blocked rc stays quiet" 1 __direnv_stale
+sleep 0.02
+gated allow "$root/gated/.envrc"
+check "after allow" 0 __direnv_stale
 exit "$fails"
 SCRIPT
 

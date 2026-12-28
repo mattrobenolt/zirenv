@@ -51,7 +51,7 @@ result_fish() {
   shift 3
   ( cd "$dir" && clean "$home" "$@" "$FISH" -c '
       '"$binary"' export fish 2>/dev/null | source
-      env' ) | grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=|DIRENV_[A-Za-z_]*=)' | grep -v '^$' | sort
+      env' ) | filter_env
 }
 
 # Leaving a directory restores the environment the shell had before.
@@ -82,9 +82,15 @@ compare_envs() {
 }
 
 # Drops the shell and zirenv bookkeeping `env` adds, and sorts what remains.
+# A value with newlines in it prints as continuation lines, so a dropped name
+# takes its value with it until the next `NAME=` line.
 filter_env() {
-  grep -v -E '^(_=|SHLVL=|PWD=|OLDPWD=|DIRENV_[A-Za-z_]*=|MUREX_PID=)' |
-    grep -v '^$' | LC_ALL=C sort
+  awk '
+    /^[A-Za-z_][A-Za-z0-9_]*=/ {
+      skip = ($0 ~ /^(_=|SHLVL=|PWD=|OLDPWD=|MUREX_PID=|DIRENV_[A-Za-z_]*=)/)
+    }
+    !skip && $0 != ""
+  ' | LC_ALL=C sort
 }
 
 # The pwsh version of `result_fish`: apply the export the way the hook does
