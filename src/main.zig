@@ -39,12 +39,12 @@ var timing_last: Io.Timestamp = .zero;
 
 fn timingStart(io: Io) void {
     timing_io = io;
-    timing_last = Io.Timestamp.now(io, .awake);
+    timing_last = .now(io, .awake);
 }
 
 fn lap(label: []const u8) void {
     if (!timing_enabled) return;
-    const now = Io.Timestamp.now(timing_io, .awake);
+    const now: Io.Timestamp = .now(timing_io, .awake);
     const delta = now.nanoseconds - timing_last.nanoseconds;
     timing_last = now;
     const micros = @as(f64, @floatFromInt(delta)) / 1000.0;
@@ -457,7 +457,7 @@ fn cmdExport(
         .json => return writeJsonExport(arena, out, &diff),
         .gzenv => return writeGzenvExport(arena, out, &diff),
         .shell => |kind| {
-            try shell.writeExport(io, out, arena, kind, &diff);
+            try shell.writeExport(arena, io, out, kind, &diff);
             lap("emit");
         },
     }
@@ -1014,7 +1014,7 @@ fn writeDump(
     switch (target) {
         .gzenv => try writeGzenvDump(arena, env, out),
         .json => try writeJsonDump(arena, env, out),
-        .shell => |kind| try shell.writeDump(io, out, arena, kind, env),
+        .shell => |kind| try shell.writeDump(arena, io, out, kind, env),
     }
 }
 
@@ -1096,7 +1096,7 @@ fn cmdApplyDump(
     var dumped = try dump.parse(arena, text);
     defer dumped.deinit();
     const diff: EnvDiff = try .build(arena, env, &dumped);
-    try shell.writeExport(io, out, arena, .bash, &diff);
+    try shell.writeExport(arena, io, out, .bash, &diff);
 }
 
 fn cmdShowDump(
@@ -1369,7 +1369,7 @@ fn cmdDotenv(
     var empty: process.Environ.Map = .init(arena);
     var diff: EnvDiff = try .build(arena, &empty, &parsed);
     defer diff.deinit();
-    try shell.writeExport(io, out, arena, kind, &diff);
+    try shell.writeExport(arena, io, out, kind, &diff);
 }
 
 /// `fetchurl <url> [sri-hash]` puts the body in the content-addressed store and

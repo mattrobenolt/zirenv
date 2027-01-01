@@ -72,9 +72,9 @@ fn quoteOwned(
 }
 
 pub fn writeExport(
+    arena: Allocator,
     io: Io,
     writer: *Writer,
-    arena: Allocator,
     kind: Kind,
     diff: *const EnvDiff,
 ) !void {
@@ -102,9 +102,9 @@ pub fn writeExport(
 /// `dump SHELL`: the whole environment, not a diff. Values are always
 /// present, so no shell receives an unset.
 pub fn writeDump(
+    arena: Allocator,
     io: Io,
     writer: *Writer,
-    arena: Allocator,
     kind: Kind,
     env: *const std.process.Environ.Map,
 ) !void {
@@ -1007,7 +1007,7 @@ fn renderTestExport(
 
     var allocating: Writer.Allocating = .init(gpa);
     defer allocating.deinit();
-    try writeExport(testing.io, &allocating.writer, arena, kind, &diff);
+    try writeExport(arena, testing.io, &allocating.writer, kind, &diff);
     return gpa.dupe(u8, allocating.written());
 }
 

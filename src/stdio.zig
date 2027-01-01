@@ -31,6 +31,6 @@ pub fn exit(code: u8) noreturn {
 /// Context for a failure that was recovered from: the old `std.log.debug`.
 /// Compiled out of release builds, where it would only be noise.
 pub fn debug(comptime fmt: []const u8, args: anytype) void {
-    if (comptime builtin.mode != .debug) return;
+    if (builtin.mode != .debug) return;
     err.print("direnv: " ++ fmt ++ "\n", args);
 }

@@ -238,7 +238,7 @@ fn parseAnsiQuoted(gpa: Allocator, cursor: *Cursor, out: *std.ArrayList(u8)) Err
             't' => try out.append(gpa, '\t'),
             'v' => try out.append(gpa, 0x0b),
             '\\', '\'', '"', '?' => try out.append(gpa, escaped),
-            'x' => try appendHexEscape(gpa, cursor, out, 2, 'x'),
+            'x' => try appendHexEscape(2, gpa, cursor, out, 'x'),
             '0'...'7' => try appendOctalEscape(gpa, cursor, out, escaped),
             else => try out.append(gpa, escaped),
         }
@@ -247,10 +247,10 @@ fn parseAnsiQuoted(gpa: Allocator, cursor: *Cursor, out: *std.ArrayList(u8)) Err
 }
 
 fn appendHexEscape(
+    comptime max_digits: u8,
     gpa: Allocator,
     cursor: *Cursor,
     out: *std.ArrayList(u8),
-    comptime max_digits: u8,
     fallback: u8,
 ) Error!void {
     var value: u16 = 0;
@@ -396,7 +396,7 @@ fn parseFishEscape(gpa: Allocator, cursor: *Cursor, out: *std.ArrayList(u8)) Err
         'r' => try out.append(gpa, '\r'),
         't' => try out.append(gpa, '\t'),
         'v' => try out.append(gpa, 0x0b),
-        'x', 'X' => try appendHexEscape(gpa, cursor, out, 2, escaped),
+        'x', 'X' => try appendHexEscape(2, gpa, cursor, out, escaped),
         '0'...'7' => try appendOctalEscape(gpa, cursor, out, escaped),
         else => try out.append(gpa, escaped),
     }
