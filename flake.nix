@@ -22,6 +22,8 @@
       ...
     }:
     flake-parts.lib.mkFlake { inherit inputs; } {
+      imports = with inputs.baskingspot.flakeModules; [ shed ];
+
       flake =
         let
           homeModule = import ./nix/home-manager.nix { inherit self flake-env; };
@@ -44,7 +46,7 @@
       ];
 
       perSystem =
-        { system, ... }:
+        { system, config, ... }:
         let
           pkgs = import nixpkgs {
             inherit system;
@@ -60,6 +62,8 @@
           };
 
           devShells.default = pkgs.mkShell {
+            inputsFrom = [ config.devShells.shed ];
+
             packages =
               with pkgs;
               [
